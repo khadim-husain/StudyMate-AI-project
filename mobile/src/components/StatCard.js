@@ -1,134 +1,209 @@
-import React, { useMemo } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
+import React, { useRef } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  TouchableOpacity,
+  Animated,
+  Platform,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SIZES, SHADOWS } from '../constants/theme';
 import { useTheme } from '../context/AppContext';
 
 export const StatCard = ({
   icon,
-  iconColor = COLORS.primary,
-  bgColor,
-  value,
   label,
-  subtext,
+  title,
+  value,
+  subtitle,
+  color = COLORS.primary,
+  tintBg,
   onPress,
-  style,
   compact = false,
+  style,
 }) => {
   const { colors, isDark } = useTheme();
-  const styles = useMemo(() => getStyles(colors, isDark), [colors, isDark]);
+  const scaleAnim = useRef(new Animated.Value(1)).current;
 
-  const defaultBg = bgColor || (isDark ? '#1E1B4B' : '#EDE9FE');
-  const CardContainer = onPress ? TouchableOpacity : View;
+  const displayLabel = label || title || '';
+  const iconBg = tintBg || (isDark ? `${color}26` : `${color}15`);
+  const cardBg = isDark ? colors.surface : COLORS.surface;
+
+  const handlePressIn = () => {
+    if (!onPress) return;
+    Animated.spring(scaleAnim, {
+      toValue: 0.97,
+      useNativeDriver: Platform.OS !== 'web',
+      speed: 40,
+      bounciness: 0,
+    }).start();
+  };
+
+  const handlePressOut = () => {
+    if (!onPress) return;
+    Animated.spring(scaleAnim, {
+      toValue: 1,
+      useNativeDriver: Platform.OS !== 'web',
+      speed: 28,
+      bounciness: 6,
+    }).start();
+  };
 
   if (compact) {
     return (
-      <CardContainer
-        activeOpacity={0.82}
-        onPress={onPress}
-        style={[styles.compactCard, { backgroundColor: isDark ? colors.surface : defaultBg }, style]}
-      >
-        <Text style={[styles.compactValue, { color: isDark ? '#A5B4FC' : iconColor }]}>{value}</Text>
-        <View style={styles.compactLabelRow}>
-          {icon && (
-            <Ionicons
-              name={icon}
-              size={13}
-              color={isDark ? '#A5B4FC' : iconColor}
-              style={{ marginRight: 4 }}
-            />
-          )}
-          <Text style={styles.compactLabel} numberOfLines={1}>
-            {label}
+      <Animated.View style={[{ flex: 1, transform: [{ scale: scaleAnim }] }, style]}>
+        <TouchableOpacity
+          activeOpacity={onPress ? 0.85 : 1}
+          disabled={!onPress}
+          onPress={onPress}
+          onPressIn={handlePressIn}
+          onPressOut={handlePressOut}
+          style={[
+            styles.compactContainer,
+            {
+              backgroundColor: cardBg,
+              borderColor: colors.border,
+            },
+            !isDark && SHADOWS.subtle,
+          ]}
+        >
+          {icon ? (
+            <View style={[styles.compactIconBadge, { backgroundColor: iconBg }]}>
+              <Ionicons name={icon} size={16} color={color} />
+            </View>
+          ) : null}
+          <Text
+            style={[styles.compactValue, { color: isDark ? colors.textPrimary : color }]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+          >
+            {value}
           </Text>
-        </View>
-      </CardContainer>
+          <Text style={[styles.compactLabel, { color: colors.textSecondary }]} numberOfLines={1}>
+            {displayLabel}
+          </Text>
+        </TouchableOpacity>
+      </Animated.View>
     );
   }
 
   return (
-    <CardContainer
-      activeOpacity={0.82}
-      onPress={onPress}
-      style={[styles.card, SHADOWS.subtle, style]}
-    >
-      <View style={[styles.iconBox, { backgroundColor: defaultBg }]}>
-        <Ionicons name={icon} size={20} color={isDark ? '#A5B4FC' : iconColor} />
-      </View>
-      <View style={styles.textContainer}>
-        <Text style={styles.value}>{value}</Text>
-        <Text style={styles.label} numberOfLines={1}>
-          {label}
+    <Animated.View style={[styles.cardWrapper, { transform: [{ scale: scaleAnim }] }, style]}>
+      <TouchableOpacity
+        activeOpacity={onPress ? 0.88 : 1}
+        disabled={!onPress}
+        onPress={onPress}
+        onPressIn={handlePressIn}
+        onPressOut={handlePressOut}
+        style={[
+          styles.container,
+          {
+            backgroundColor: cardBg,
+            borderColor: colors.border,
+          },
+          !isDark && SHADOWS.subtle,
+        ]}
+      >
+        <View style={styles.topRow}>
+          <View style={[styles.iconBadge, { backgroundColor: iconBg }]}>
+            <Ionicons name={icon || 'stats-chart'} size={18} color={color} />
+          </View>
+          {onPress ? (
+            <Ionicons
+              name="chevron-forward"
+              size={14}
+              color={colors.textMuted}
+            />
+          ) : null}
+        </View>
+
+        <Text
+          style={[styles.valueText, { color: colors.textPrimary }]}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+        >
+          {value}
         </Text>
-        {subtext ? <Text style={styles.subtext}>{subtext}</Text> : null}
-      </View>
-    </CardContainer>
+
+        <Text style={[styles.labelText, { color: colors.textSecondary }]} numberOfLines={1}>
+          {displayLabel}
+        </Text>
+
+        {subtitle ? (
+          <Text style={[styles.subtitleText, { color: colors.textMuted }]} numberOfLines={1}>
+            {subtitle}
+          </Text>
+        ) : null}
+      </TouchableOpacity>
+    </Animated.View>
   );
 };
 
-const getStyles = (colors, isDark) =>
-  StyleSheet.create({
-    compactCard: {
-      flex: 1,
-      borderRadius: SIZES.radiusMd,
-      paddingVertical: 12,
-      paddingHorizontal: 10,
-      alignItems: 'center',
-      justifyContent: 'center',
-      marginHorizontal: 4,
-      borderWidth: 1,
-      borderColor: isDark ? colors.border : 'rgba(0, 0, 0, 0.04)',
-    },
-    compactValue: {
-      fontSize: 22,
-      fontWeight: '800',
-      marginBottom: 4,
-    },
-    compactLabelRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-    },
-    compactLabel: {
-      fontSize: SIZES.fontXs,
-      fontWeight: '700',
-      color: colors.textSecondary,
-    },
-    card: {
-      backgroundColor: colors.surface,
-      borderRadius: SIZES.radiusLg,
-      padding: 16,
-      flexDirection: 'column',
-      justifyContent: 'space-between',
-      minHeight: 110,
-      borderWidth: 1,
-      borderColor: colors.border,
-    },
-    iconBox: {
-      width: 40,
-      height: 40,
-      borderRadius: SIZES.radiusSm,
-      alignItems: 'center',
-      justifyContent: 'center',
-      marginBottom: 10,
-    },
-    textContainer: {
-      flexDirection: 'column',
-    },
-    value: {
-      fontSize: SIZES.fontXl,
-      fontWeight: '800',
-      color: colors.textPrimary,
-      marginBottom: 2,
-    },
-    label: {
-      fontSize: SIZES.fontSm,
-      fontWeight: '600',
-      color: colors.textSecondary,
-    },
-    subtext: {
-      fontSize: 11,
-      color: isDark ? '#A5B4FC' : COLORS.primary,
-      marginTop: 2,
-      fontWeight: '600',
-    },
-  });
+const styles = StyleSheet.create({
+  cardWrapper: {
+    flex: 1,
+  },
+  container: {
+    borderRadius: SIZES.radiusLg,
+    padding: 14,
+    borderWidth: 1,
+    minHeight: 118,
+    justifyContent: 'space-between',
+  },
+  topRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  iconBadge: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  valueText: {
+    fontSize: 22,
+    fontWeight: '800',
+    letterSpacing: -0.4,
+    marginBottom: 2,
+  },
+  labelText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  subtitleText: {
+    fontSize: 11,
+    fontWeight: '500',
+    marginTop: 2,
+  },
+  compactContainer: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 14,
+    paddingHorizontal: 8,
+    borderRadius: SIZES.radiusLg,
+    borderWidth: 1,
+    marginHorizontal: 4,
+  },
+  compactIconBadge: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 6,
+  },
+  compactValue: {
+    fontSize: 19,
+    fontWeight: '800',
+    marginBottom: 2,
+  },
+  compactLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+});

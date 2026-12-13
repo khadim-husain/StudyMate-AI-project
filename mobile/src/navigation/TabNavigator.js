@@ -1,6 +1,7 @@
 import React from 'react';
-import { View, StyleSheet, Platform, Text } from 'react-native';
+import { View, StyleSheet, Platform } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SIZES, SHADOWS } from '../constants/theme';
 import { ROUTES } from '../constants/routes';
@@ -16,7 +17,9 @@ import { ProfileScreen } from '../screens/ProfileScreen';
 const Tab = createBottomTabNavigator();
 
 export const TabNavigator = () => {
-  const { themeColors, t } = useApp();
+  const { themeColors, isDark, t } = useApp();
+  const insets = useSafeAreaInsets();
+  const bottomInset = Math.max(insets.bottom, Platform.OS === 'ios' ? 20 : 10);
 
   return (
     <Tab.Navigator
@@ -25,16 +28,20 @@ export const TabNavigator = () => {
         headerShown: false,
         tabBarShowLabel: true,
         tabBarActiveTintColor: COLORS.primary,
-        tabBarInactiveTintColor: COLORS.textMuted,
+        tabBarInactiveTintColor: themeColors?.textMuted || COLORS.textMuted,
         tabBarStyle: [
           styles.tabBar,
           {
+            height: 66 + bottomInset,
+            paddingBottom: bottomInset,
             backgroundColor: themeColors?.surface || COLORS.surface,
             borderTopColor: themeColors?.border || COLORS.borderLight,
           },
         ],
+        tabBarItemStyle: styles.tabItem,
         tabBarLabelStyle: styles.tabLabel,
-        tabBarIcon: ({ focused, color, size }) => {
+        tabBarHideOnKeyboard: true,
+        tabBarIcon: ({ focused }) => {
           let iconName;
 
           if (route.name === ROUTES.TAB_HOME) {
@@ -50,8 +57,19 @@ export const TabNavigator = () => {
           }
 
           return (
-            <View style={[styles.iconContainer, focused && styles.iconContainerActive]}>
-              <Ionicons name={iconName} size={22} color={focused ? COLORS.primary : COLORS.textMuted} />
+            <View
+              style={[
+                styles.iconContainer,
+                focused && {
+                  backgroundColor: isDark ? '#1E1B4B' : COLORS.violetLight,
+                },
+              ]}
+            >
+              <Ionicons
+                name={iconName}
+                size={22}
+                color={focused ? COLORS.primary : themeColors?.textMuted || COLORS.textMuted}
+              />
             </View>
           );
         },
@@ -60,27 +78,27 @@ export const TabNavigator = () => {
       <Tab.Screen
         name={ROUTES.TAB_HOME}
         component={HomeScreen}
-        options={{ tabBarLabel: 'Home' }}
+        options={{ tabBarLabel: t('tabHome') || 'Home' }}
       />
       <Tab.Screen
         name={ROUTES.TAB_CHAT}
         component={ChatScreen}
-        options={{ tabBarLabel: 'Chat' }}
+        options={{ tabBarLabel: t('tabChat') || 'Chat' }}
       />
       <Tab.Screen
         name={ROUTES.TAB_MATERIALS}
         component={MaterialsScreen}
-        options={{ tabBarLabel: 'Materials' }}
+        options={{ tabBarLabel: t('tabMaterials') || 'Materials' }}
       />
       <Tab.Screen
         name={ROUTES.TAB_PLANNER}
         component={PlannerScreen}
-        options={{ tabBarLabel: 'Planner' }}
+        options={{ tabBarLabel: t('tabPlanner') || 'Planner' }}
       />
       <Tab.Screen
         name={ROUTES.TAB_PROFILE}
         component={ProfileScreen}
-        options={{ tabBarLabel: 'Profile' }}
+        options={{ tabBarLabel: t('tabProfile') || 'Profile' }}
       />
     </Tab.Navigator>
   );
@@ -91,24 +109,29 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.surface,
     borderTopWidth: 1,
     borderTopColor: COLORS.borderLight,
-    height: Platform.OS === 'ios' ? 88 : 68,
-    paddingBottom: Platform.OS === 'ios' ? 28 : 10,
-    paddingTop: 8,
+    paddingTop: 6,
     ...SHADOWS.medium,
+  },
+  tabItem: {
+    paddingVertical: 2,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   tabLabel: {
     fontSize: 11,
     fontWeight: '700',
+    lineHeight: 14,
     marginTop: 2,
+    marginBottom: 0,
   },
   iconContainer: {
-    width: 38,
-    height: 32,
+    width: 44,
+    height: 30,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: SIZES.radiusSm,
+    borderRadius: 12,
   },
   iconContainerActive: {
-    backgroundColor: COLORS.lavenderSurface,
+    backgroundColor: COLORS.violetLight,
   },
 });

@@ -1,21 +1,23 @@
 import { SafeAreaView } from 'react-native-safe-area-context';
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
   TouchableOpacity,
-  Image,
   Modal,
   ActivityIndicator,
   RefreshControl,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
+import Constants from 'expo-constants';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SIZES, SHADOWS } from '../constants/theme';
 import { ROUTES } from '../constants/routes';
 import { useApp } from '../context/AppContext';
-import { getBackendBaseUrl } from '../services/api';
+import { Avatar } from '../components/Avatar';
+import { api } from '../services/api';
 import { SUPPORTED_LANGUAGES } from '../constants/translations';
 
 export const ProfileScreen = ({ navigation }) => {
@@ -27,7 +29,12 @@ export const ProfileScreen = ({ navigation }) => {
     themeColors,
     language,
     t,
+    userPreferences,
+    dailyGoalHours,
+    dashboardStats,
     refreshUserProfile,
+    refreshDashboardStats,
+    fetchUserPreferences,
   } = useApp();
 
   const styles = useMemo(() => getStyles(themeColors, isDark), [themeColors, isDark]);
@@ -35,21 +42,41 @@ export const ProfileScreen = ({ navigation }) => {
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [openTicketCount, setOpenTicketCount] = useState(0);
 
-  // Refresh profile on mount or focus
-  useEffect(() => {
-    if (refreshUserProfile) {
-      refreshUserProfile();
-    }
-  }, [refreshUserProfile]);
+  const loadDynamicProfileData = useCallback(async () => {
+    const tasks = [];
+    if (refreshUserProfile) tasks.push(refreshUserProfile());
+    if (refreshDashboardStats) tasks.push(refreshDashboardStats());
+    if (fetchUserPreferences) tasks.push(fetchUserPreferences());
+    tasks.push(
+      api.support
+        .getTickets()
+        .then((list) => {
+          const openCount = Array.isArray(list)
+            ? list.filter((item) => (item.status || '').toLowerCase() !== 'closed').length
+            : 0;
+          setOpenTicketCount(openCount);
+        })
+        .catch(() => {})
+    );
+    await Promise.allSettled(tasks);
+  }, [refreshUserProfile, refreshDashboardStats, fetchUserPreferences]);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadDynamicProfileData();
+    }, [loadDynamicProfileData])
+  );
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    if (refreshUserProfile) {
-      await refreshUserProfile();
+    try {
+      await loadDynamicProfileData();
+    } finally {
+      setRefreshing(false);
     }
-    setRefreshing(false);
-  }, [refreshUserProfile]);
+  }, [loadDynamicProfileData]);
 
   const performLogout = async () => {
     setIsLoggingOut(true);
@@ -77,25 +104,70 @@ export const ProfileScreen = ({ navigation }) => {
     setIsLogoutModalOpen(true);
   };
 
-  // Determine avatar URL
-  const avatarUrl = user?.avatar_url
-    ? (user.avatar_url.startsWith('http') ? user.avatar_url : `${getBackendBaseUrl()}${user.avatar_url}`)
+  const appVersion = Constants?.expoConfig?.version || '1.0.0';
+  const displayName = user?.full_name || user?.name || 'StudyMate Student';
+  const academicLabel = user?.academic_level || t('studentAccount') || 'Student Account';
+  const metaSubtitle = [user?.study_field, user?.institution].filter(Boolean).join(' • ');
+  const memberSinceText = user?.created_at
+    ? new Date(user.created_at).toLocaleDateString(undefined, { month: 'short', year: 'numeric' })
     : null;
 
-  // Format theme label
+  const isNotificationsOn = userPreferences?.notifications_enabled ?? true;
+  const reminderTime = userPreferences?.study_reminder_time || '18:00';
+  const notificationsSummary = isNotificationsOn
+    ? `${t('notificationsOn') || 'Active'} • ${reminderTime}`
+    : t('notificationsPaused') || 'Paused';
+
   const themeLabel =
     themeMode === 'system'
-      ? `System (${isDark ? 'Dark' : 'Light'})`
+      ? `${t('themeSystem') || 'System'} (${isDark ? (t('themeDark') || 'Dark') : (t('themeLight') || 'Light')})`
       : themeMode === 'dark'
-        ? 'Dark'
-        : 'Light';
+        ? t('themeDark') || 'Dark'
+        : t('themeLight') || 'Light';
 
-  // Format language label
   const languageLabel =
     SUPPORTED_LANGUAGES.find((l) => l.code === language)?.label || 'English';
 
+  const hasPassword = user?.has_password !== false;
+  const effectiveGoalHours = userPreferences?.daily_goal_hours || dailyGoalHours || 2;
+
+  const snapshotItems = [
+    {
+      key: 'docs',
+      value: String(dashboardStats?.totalDocuments ?? 0),
+      label: t('documents') || 'Docs',
+      icon: 'document-text-outline',
+      color: COLORS.primary,
+      onPress: () => navigation.navigate(ROUTES.TAB_MATERIALS),
+    },
+    {
+      key: 'tasks',
+      value: `${dashboardStats?.completedTasks ?? 0}/${dashboardStats?.totalTasks ?? 0}`,
+      label: t('tasks') || 'Tasks',
+      icon: 'checkbox-outline',
+      color: '#10B981',
+      onPress: () => navigation.navigate(ROUTES.TASKS),
+    },
+    {
+      key: 'quiz',
+      value: `${Math.round(dashboardStats?.averageQuizScore ?? 0)}%`,
+      label: t('quizAvg') || 'Quiz Avg',
+      icon: 'ribbon-outline',
+      color: '#3B82F6',
+      onPress: () => navigation.navigate(ROUTES.ANALYTICS),
+    },
+    {
+      key: 'streak',
+      value: `${dashboardStats?.studyStreakDays ?? 1}d`,
+      label: t('streak') || 'Streak',
+      icon: 'flame-outline',
+      color: '#F59E0B',
+      onPress: () => navigation.navigate(ROUTES.ANALYTICS),
+    },
+  ];
+
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       {/* Header */}
       <View style={styles.header}>
         <TouchableOpacity
@@ -115,7 +187,9 @@ export const ProfileScreen = ({ navigation }) => {
       <ScrollView
         contentContainerStyle={styles.container}
         showsVerticalScrollIndicator={false}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={COLORS.primary} />}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={COLORS.primary} />
+        }
       >
         {/* User Profile Card */}
         <TouchableOpacity
@@ -124,13 +198,7 @@ export const ProfileScreen = ({ navigation }) => {
           activeOpacity={0.85}
         >
           <View style={styles.avatarWrapper}>
-            {avatarUrl ? (
-              <Image source={{ uri: avatarUrl }} style={styles.avatarImage} />
-            ) : (
-              <View style={styles.avatarCircle}>
-                <Ionicons name="person" size={28} color={COLORS.primary} />
-              </View>
-            )}
+            <Avatar uri={user?.avatar_url} name={displayName} size={64} isDark={isDark} />
             <View style={styles.editBadge}>
               <Ionicons name="pencil" size={11} color={COLORS.textWhite} />
             </View>
@@ -138,19 +206,101 @@ export const ProfileScreen = ({ navigation }) => {
 
           <View style={styles.userInfoCol}>
             <Text style={styles.userName} numberOfLines={1}>
-              {user?.full_name || user?.name || 'StudyMate Student'}
+              {displayName}
             </Text>
             <Text style={styles.userEmail} numberOfLines={1}>
               {user?.email || 'student@university.edu'}
             </Text>
-            <View style={styles.roleBadge}>
-              <Ionicons name="school" size={12} color={isDark ? '#A5B4FC' : COLORS.primary} style={{ marginRight: 4 }} />
-              <Text style={styles.roleBadgeText}>Student Account</Text>
+
+            {metaSubtitle ? (
+              <Text style={styles.metaSubtitle} numberOfLines={1}>
+                {metaSubtitle}
+              </Text>
+            ) : null}
+
+            <View style={styles.badgeRow}>
+              <View style={styles.roleBadge}>
+                <Ionicons
+                  name="school"
+                  size={12}
+                  color={isDark ? '#A5B4FC' : COLORS.primary}
+                  style={{ marginRight: 4 }}
+                />
+                <Text style={styles.roleBadgeText}>{academicLabel}</Text>
+              </View>
+
+              {user?.auth_provider === 'google' ? (
+                <View style={[styles.providerBadge, { backgroundColor: isDark ? '#172554' : '#DBEAFE' }]}>
+                  <Ionicons name="logo-google" size={11} color="#3B82F6" style={{ marginRight: 4 }} />
+                  <Text style={[styles.providerBadgeText, { color: isDark ? '#93C5FD' : '#1D4ED8' }]}>
+                    Google
+                  </Text>
+                </View>
+              ) : null}
+
+              {user?.email_verified ? (
+                <View style={[styles.providerBadge, { backgroundColor: isDark ? '#064E3B' : '#DCFCE7' }]}>
+                  <Ionicons name="checkmark-circle" size={11} color="#10B981" style={{ marginRight: 3 }} />
+                  <Text style={[styles.providerBadgeText, { color: isDark ? '#6EE7B7' : '#047857' }]}>
+                    {t('verified') || 'Verified'}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+
+            {user?.bio ? (
+              <Text style={styles.bioText} numberOfLines={2}>
+                {user.bio}
+              </Text>
+            ) : null}
+
+            <View style={styles.metaFooterRow}>
+              <Text style={styles.metaFooterText}>
+                {t('dailyGoal') || 'Daily Goal'}: {effectiveGoalHours} {t('hoursPerDay') || 'hrs / day'}
+              </Text>
+              {memberSinceText ? (
+                <Text style={styles.metaFooterText}>
+                  • {t('memberSince') || 'Member since'} {memberSinceText}
+                </Text>
+              ) : null}
             </View>
           </View>
 
           <Ionicons name="chevron-forward" size={18} color={themeColors.textMuted} />
         </TouchableOpacity>
+
+        {/* Live Study Snapshot */}
+        <View style={[styles.snapshotCard, SHADOWS.subtle]}>
+          <View style={styles.snapshotHeaderRow}>
+            <Text style={styles.snapshotTitle}>{t('studySnapshot') || 'Study Snapshot'}</Text>
+            <TouchableOpacity onPress={() => navigation.navigate(ROUTES.ANALYTICS)}>
+              <Text style={styles.snapshotLink}>Analytics</Text>
+            </TouchableOpacity>
+          </View>
+          <View style={styles.snapshotGrid}>
+            {snapshotItems.map((item) => (
+              <TouchableOpacity
+                key={item.key}
+                style={styles.snapshotItem}
+                onPress={item.onPress}
+                activeOpacity={0.75}
+              >
+                <View
+                  style={[
+                    styles.snapshotIconCircle,
+                    { backgroundColor: isDark ? '#0F172A' : `${item.color}15` },
+                  ]}
+                >
+                  <Ionicons name={item.icon} size={16} color={item.color} />
+                </View>
+                <Text style={styles.snapshotValue}>{item.value}</Text>
+                <Text style={styles.snapshotLabel} numberOfLines={1}>
+                  {item.label}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
 
         {/* Menu Items List */}
         <View style={[styles.menuContainer, SHADOWS.subtle]}>
@@ -166,12 +316,19 @@ export const ProfileScreen = ({ navigation }) => {
               </View>
               <Text style={styles.menuLabel}>{t('editProfile') || 'Edit Profile'}</Text>
             </View>
-            <Ionicons name="chevron-forward" size={18} color={themeColors.textMuted} />
+            <View style={styles.menuRightValue}>
+              {user?.institution ? (
+                <Text style={styles.menuValueText} numberOfLines={1}>
+                  {user.institution}
+                </Text>
+              ) : null}
+              <Ionicons name="chevron-forward" size={18} color={themeColors.textMuted} />
+            </View>
           </TouchableOpacity>
 
           <View style={styles.divider} />
 
-          {/* Change Password */}
+          {/* Change / Set Password */}
           <TouchableOpacity
             style={styles.menuRow}
             onPress={() => navigation.navigate(ROUTES.CHANGE_PASSWORD)}
@@ -181,7 +338,11 @@ export const ProfileScreen = ({ navigation }) => {
               <View style={[styles.iconBox, { backgroundColor: isDark ? '#450A0A' : '#FEE2E2' }]}>
                 <Ionicons name="lock-closed-outline" size={18} color="#EF4444" />
               </View>
-              <Text style={styles.menuLabel}>{t('changePassword') || 'Change Password'}</Text>
+              <Text style={styles.menuLabel}>
+                {hasPassword
+                  ? t('changePassword') || 'Change Password'
+                  : t('setPassword') || 'Set Account Password'}
+              </Text>
             </View>
             <Ionicons name="chevron-forward" size={18} color={themeColors.textMuted} />
           </TouchableOpacity>
@@ -200,7 +361,10 @@ export const ProfileScreen = ({ navigation }) => {
               </View>
               <Text style={styles.menuLabel}>{t('notifications') || 'Notifications'}</Text>
             </View>
-            <Ionicons name="chevron-forward" size={18} color={themeColors.textMuted} />
+            <View style={styles.menuRightValue}>
+              <Text style={styles.menuValueText}>{notificationsSummary}</Text>
+              <Ionicons name="chevron-forward" size={18} color={themeColors.textMuted} />
+            </View>
           </TouchableOpacity>
 
           <View style={styles.divider} />
@@ -257,7 +421,14 @@ export const ProfileScreen = ({ navigation }) => {
               </View>
               <Text style={styles.menuLabel}>{t('helpSupport') || 'Help & Support'}</Text>
             </View>
-            <Ionicons name="chevron-forward" size={18} color={themeColors.textMuted} />
+            <View style={styles.menuRightValue}>
+              {openTicketCount > 0 ? (
+                <View style={styles.ticketCountBadge}>
+                  <Text style={styles.ticketCountText}>{openTicketCount} open</Text>
+                </View>
+              ) : null}
+              <Ionicons name="chevron-forward" size={18} color={themeColors.textMuted} />
+            </View>
           </TouchableOpacity>
 
           <View style={styles.divider} />
@@ -280,7 +451,7 @@ export const ProfileScreen = ({ navigation }) => {
 
         {/* App Version Info */}
         <View style={styles.versionContainer}>
-          <Text style={styles.versionText}>StudyMate AI • Version 1.0.0</Text>
+          <Text style={styles.versionText}>StudyMate AI • Version {appVersion}</Text>
           <Text style={styles.versionSub}>AI-Powered Student Learning Platform</Text>
         </View>
       </ScrollView>
@@ -354,8 +525,8 @@ const getStyles = (colors, isDark) =>
     },
     container: {
       paddingHorizontal: 20,
-      paddingTop: 16,
-      paddingBottom: 40,
+      paddingTop: 12,
+      paddingBottom: 32,
     },
     userCard: {
       backgroundColor: colors.surface,
@@ -363,35 +534,24 @@ const getStyles = (colors, isDark) =>
       padding: 18,
       flexDirection: 'row',
       alignItems: 'center',
-      marginBottom: 20,
+      marginBottom: 16,
       borderWidth: isDark ? 1 : 0,
       borderColor: colors.border,
     },
     avatarWrapper: {
       position: 'relative',
       marginRight: 14,
-    },
-    avatarCircle: {
-      width: 60,
-      height: 60,
-      borderRadius: 30,
-      backgroundColor: isDark ? '#1E1B4B' : '#EDE9FE',
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    avatarImage: {
-      width: 60,
-      height: 60,
-      borderRadius: 30,
+      alignSelf: 'flex-start',
+      marginTop: 2,
     },
     editBadge: {
       position: 'absolute',
       bottom: -2,
       right: -2,
       backgroundColor: COLORS.primary,
-      width: 20,
-      height: 20,
-      borderRadius: 10,
+      width: 22,
+      height: 22,
+      borderRadius: 11,
       alignItems: 'center',
       justifyContent: 'center',
       borderWidth: 2,
@@ -402,7 +562,7 @@ const getStyles = (colors, isDark) =>
       paddingRight: 10,
     },
     userName: {
-      fontSize: 16,
+      fontSize: 17,
       fontWeight: '800',
       color: colors.textPrimary,
       marginBottom: 2,
@@ -410,12 +570,23 @@ const getStyles = (colors, isDark) =>
     userEmail: {
       fontSize: 13,
       color: colors.textSecondary,
+      marginBottom: 4,
+    },
+    metaSubtitle: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: isDark ? '#CBD5E1' : '#475569',
+      marginBottom: 6,
+    },
+    badgeRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 6,
       marginBottom: 6,
     },
     roleBadge: {
       flexDirection: 'row',
       alignItems: 'center',
-      alignSelf: 'flex-start',
       backgroundColor: isDark ? '#1E1B4B' : '#EDE9FE',
       paddingVertical: 3,
       paddingHorizontal: 8,
@@ -426,11 +597,96 @@ const getStyles = (colors, isDark) =>
       fontWeight: '700',
       color: isDark ? '#A5B4FC' : COLORS.primary,
     },
+    providerBadge: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingVertical: 3,
+      paddingHorizontal: 7,
+      borderRadius: 8,
+    },
+    providerBadgeText: {
+      fontSize: 11,
+      fontWeight: '700',
+    },
+    bioText: {
+      fontSize: 12,
+      color: colors.textSecondary,
+      lineHeight: 16,
+      marginBottom: 6,
+    },
+    metaFooterRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 6,
+    },
+    metaFooterText: {
+      fontSize: 11,
+      fontWeight: '600',
+      color: colors.textMuted,
+    },
+    snapshotCard: {
+      backgroundColor: colors.surface,
+      borderRadius: SIZES.radiusLg,
+      padding: 16,
+      marginBottom: 16,
+      borderWidth: isDark ? 1 : 0,
+      borderColor: colors.border,
+    },
+    snapshotHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginBottom: 12,
+    },
+    snapshotTitle: {
+      fontSize: 13,
+      fontWeight: '800',
+      color: colors.textSecondary,
+      textTransform: 'uppercase',
+      letterSpacing: 0.5,
+    },
+    snapshotLink: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: isDark ? '#A5B4FC' : COLORS.primary,
+    },
+    snapshotGrid: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    snapshotItem: {
+      flex: 1,
+      alignItems: 'center',
+      paddingVertical: 10,
+      paddingHorizontal: 4,
+      borderRadius: SIZES.radiusMd,
+      backgroundColor: isDark ? '#0F172A' : '#F8FAFC',
+    },
+    snapshotIconCircle: {
+      width: 30,
+      height: 30,
+      borderRadius: 15,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginBottom: 6,
+    },
+    snapshotValue: {
+      fontSize: 15,
+      fontWeight: '800',
+      color: colors.textPrimary,
+      marginBottom: 2,
+    },
+    snapshotLabel: {
+      fontSize: 11,
+      fontWeight: '600',
+      color: colors.textSecondary,
+    },
     menuContainer: {
       backgroundColor: colors.surface,
       borderRadius: SIZES.radiusLg,
       paddingVertical: 6,
-      marginBottom: 24,
+      marginBottom: 20,
       borderWidth: isDark ? 1 : 0,
       borderColor: colors.border,
     },
@@ -444,6 +700,7 @@ const getStyles = (colors, isDark) =>
     menuLeft: {
       flexDirection: 'row',
       alignItems: 'center',
+      flexShrink: 1,
     },
     iconBox: {
       width: 36,
@@ -461,12 +718,25 @@ const getStyles = (colors, isDark) =>
     menuRightValue: {
       flexDirection: 'row',
       alignItems: 'center',
+      maxWidth: '45%',
     },
     menuValueText: {
       fontSize: 13,
       color: colors.textMuted,
       marginRight: 6,
       fontWeight: '600',
+    },
+    ticketCountBadge: {
+      backgroundColor: isDark ? '#064E3B' : '#DCFCE7',
+      paddingHorizontal: 8,
+      paddingVertical: 2,
+      borderRadius: 10,
+      marginRight: 6,
+    },
+    ticketCountText: {
+      fontSize: 11,
+      fontWeight: '700',
+      color: isDark ? '#6EE7B7' : '#047857',
     },
     divider: {
       height: 1,
@@ -475,7 +745,7 @@ const getStyles = (colors, isDark) =>
     },
     versionContainer: {
       alignItems: 'center',
-      paddingVertical: 12,
+      paddingVertical: 10,
     },
     versionText: {
       fontSize: 12,

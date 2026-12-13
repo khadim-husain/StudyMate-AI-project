@@ -14,7 +14,8 @@
       "package": "com.studymate.ai",
       "permissions": [
         "INTERNET",
-        "READ_EXTERNAL_STORAGE"
+        "READ_EXTERNAL_STORAGE",
+        "CAMERA"
       ],
       "intentFilters": [
         {
@@ -48,6 +49,13 @@
     "plugins": [
       "expo-web-browser",
       "expo-font",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow StudyMate AI to access your photos for setting your profile picture.",
+          "cameraPermission": "Allow StudyMate AI to use the camera to take a profile picture."
+        }
+      ],
       [
         "expo-build-properties",
         {

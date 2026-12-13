@@ -7,6 +7,49 @@ import { TRANSLATIONS } from '../constants/translations';
 
 const AppContext = createContext(null);
 
+const DEFAULT_PREFERENCES = {
+  notifications_enabled: true,
+  study_reminders: true,
+  task_deadline_reminders: true,
+  quiz_reminders: true,
+  daily_study_goals: true,
+  doc_processing_notifications: true,
+  theme: 'system',
+  language: 'en',
+  daily_goal_hours: 2,
+  study_reminder_time: '18:00',
+};
+
+const EMPTY_DASHBOARD_STATS = {
+  totalDocuments: 0,
+  totalTasks: 0,
+  completedTasks: 0,
+  pendingTasks: 0,
+  totalQuizzes: 0,
+  averageQuizScore: 0,
+  totalFlashcards: 0,
+  masteredFlashcards: 0,
+  studyStreakDays: 1,
+  totalStudyHours: 0,
+  weeklyStudyHours: 0,
+  dailyStudyHours: 0,
+};
+
+const mapDashboardStats = (stats) => ({
+  totalDocuments: stats?.total_documents || 0,
+  totalTasks: stats?.total_tasks || 0,
+  completedTasks: stats?.completed_tasks || 0,
+  pendingTasks: stats?.pending_tasks || 0,
+  totalQuizzes: stats?.total_quizzes || 0,
+  averageQuizScore: stats?.average_quiz_score || 0,
+  totalFlashcards: stats?.total_flashcards || 0,
+  masteredFlashcards: stats?.mastered_flashcards || 0,
+  studyStreakDays: stats?.study_streak_days || 1,
+  totalStudyHours: stats?.total_study_hours ?? 0,
+  weeklyStudyHours: stats?.weekly_study_hours ?? 0,
+  dailyStudyHours: stats?.daily_study_hours ?? 0,
+});
+
 export const AppProvider = ({ children }) => {
   // Auth state
   const [user, setUser] = useState(null);
@@ -17,16 +60,7 @@ export const AppProvider = ({ children }) => {
   const systemScheme = useColorScheme();
   const [themeMode, setThemeModeState] = useState('system'); // 'light' | 'dark' | 'system'
   const [language, setLanguageState] = useState('en');
-  const [userPreferences, setUserPreferences] = useState({
-    notifications_enabled: true,
-    study_reminders: true,
-    task_deadline_reminders: true,
-    quiz_reminders: true,
-    daily_study_goals: true,
-    doc_processing_notifications: true,
-    theme: 'system',
-    language: 'en',
-  });
+  const [userPreferences, setUserPreferences] = useState(DEFAULT_PREFERENCES);
 
   const isDark = themeMode === 'system' ? systemScheme === 'dark' : themeMode === 'dark';
   const themeColors = getThemeColors(isDark);
@@ -45,44 +79,49 @@ export const AppProvider = ({ children }) => {
   const [tasks, setTasks] = useState([]);
   const [quizzes, setQuizzes] = useState([]);
   const [flashcards, setFlashcards] = useState([]);
-  const [chatMessages, setChatMessages] = useState([
-    {
-      id: 'msg_welcome_init',
-      sender: 'ai',
-      text: "Hello! 👋 I'm StudyMate AI, your intelligent study tutor.\n\nI can help you:\n• Break down complex textbook concepts\n• Answer questions directly from your uploaded materials\n• Generate practice quizzes and study notes\n\nAsk me anything or tap a prompt below to get started!",
-      timestamp: 'Just now',
-    },
-  ]);
+  const [chatMessages, setChatMessages] = useState([]);
   const [chatHistories, setChatHistories] = useState([]);
   const [activeDocumentContext, setActiveDocumentContext] = useState(null);
   const [activeConversationId, setActiveConversationId] = useState(null);
-  const [dashboardStats, setDashboardStats] = useState({
-    totalDocuments: 0,
-    totalTasks: 0,
-    completedTasks: 0,
-    pendingTasks: 0,
-    totalQuizzes: 0,
-    averageQuizScore: 0,
-    totalFlashcards: 0,
-    masteredFlashcards: 0,
-    studyStreakDays: 1,
-  });
+  const [dashboardStats, setDashboardStats] = useState(EMPTY_DASHBOARD_STATS);
+
+  const syncPreferencesState = useCallback((prefs) => {
+    if (!prefs) return;
+    setUserPreferences((prev) => ({ ...prev, ...prefs }));
+    if (prefs.theme) {
+      setThemeModeState(prefs.theme);
+      AsyncStorage.setItem('@studymate_theme', prefs.theme).catch(() => {});
+    }
+    if (prefs.language) {
+      setLanguageState(prefs.language);
+      AsyncStorage.setItem('@studymate_lang', prefs.language).catch(() => {});
+    }
+    if (prefs.notifications_enabled !== undefined) {
+      setNotificationsEnabled(prefs.notifications_enabled);
+    }
+    if (prefs.daily_goal_hours !== undefined && prefs.daily_goal_hours !== null) {
+      setDailyGoalHours(prefs.daily_goal_hours);
+    }
+    if (prefs.study_reminder_time) {
+      setStudyReminderTime(prefs.study_reminder_time);
+    }
+  }, []);
+
+  const fetchUserPreferences = useCallback(async () => {
+    try {
+      const prefs = await api.users.getPreferences();
+      syncPreferencesState(prefs);
+      return prefs;
+    } catch (_) {
+      return null;
+    }
+  }, [syncPreferencesState]);
 
   const refreshDashboardStats = useCallback(async () => {
     try {
       const stats = await api.analytics.getDashboard();
       if (stats) {
-        setDashboardStats({
-          totalDocuments: stats.total_documents || 0,
-          totalTasks: stats.total_tasks || 0,
-          completedTasks: stats.completed_tasks || 0,
-          pendingTasks: stats.pending_tasks || 0,
-          totalQuizzes: stats.total_quizzes || 0,
-          averageQuizScore: stats.average_quiz_score || 0,
-          totalFlashcards: stats.total_flashcards || 0,
-          masteredFlashcards: stats.mastered_flashcards || 0,
-          studyStreakDays: stats.study_streak_days || 1,
-        });
+        setDashboardStats(mapDashboardStats(stats));
       }
     } catch (err) {
       console.warn('Dashboard stats refresh error:', err);
@@ -117,18 +156,7 @@ export const AppProvider = ({ children }) => {
       if (cards.status === 'fulfilled') setFlashcards(cards.value);
       if (qList.status === 'fulfilled') setQuizzes(qList.value);
       if (dash.status === 'fulfilled' && dash.value) {
-        const stats = dash.value;
-        setDashboardStats({
-          totalDocuments: stats.total_documents || 0,
-          totalTasks: stats.total_tasks || 0,
-          completedTasks: stats.completed_tasks || 0,
-          pendingTasks: stats.pending_tasks || 0,
-          totalQuizzes: stats.total_quizzes || 0,
-          averageQuizScore: stats.average_quiz_score || 0,
-          totalFlashcards: stats.total_flashcards || 0,
-          masteredFlashcards: stats.mastered_flashcards || 0,
-          studyStreakDays: stats.study_streak_days || 1,
-        });
+        setDashboardStats(mapDashboardStats(dash.value));
       }
     } catch (err) {
       console.warn('Error refreshing user data:', err);
@@ -146,26 +174,16 @@ export const AppProvider = ({ children }) => {
         if (cachedLang) setLanguageState(cachedLang);
 
         const token = await storage.getToken();
-        if (token) {
+        const refreshTok = await storage.getRefreshToken();
+        if (token || refreshTok) {
           try {
             const profile = await api.auth.getProfile();
             setUser(profile);
             setIsAuthenticated(true);
-            await refreshUserData();
-            try {
-              const prefs = await api.users.getPreferences();
-              if (prefs) {
-                setUserPreferences(prefs);
-                if (prefs.theme) setThemeModeState(prefs.theme);
-                if (prefs.language) setLanguageState(prefs.language);
-                if (prefs.notifications_enabled !== undefined) {
-                  setNotificationsEnabled(prefs.notifications_enabled);
-                }
-              }
-            } catch (_) {}
+            await Promise.allSettled([refreshUserData(), fetchUserPreferences()]);
           } catch (profileErr) {
             console.warn('Stored token invalid or expired:', profileErr.message);
-            await storage.removeToken();
+            await storage.clearAuthTokens();
             setIsAuthenticated(false);
             setUser(null);
           }
@@ -181,7 +199,7 @@ export const AppProvider = ({ children }) => {
       }
     };
     checkAuth();
-  }, [refreshUserData]);
+  }, [refreshUserData, fetchUserPreferences]);
 
   // Auth Handlers
   const login = async (email, password) => {
@@ -190,18 +208,7 @@ export const AppProvider = ({ children }) => {
       const res = await api.auth.login(email, password);
       setUser(res.user);
       setIsAuthenticated(true);
-      await refreshUserData();
-      try {
-        const prefs = await api.users.getPreferences();
-        if (prefs) {
-          setUserPreferences(prefs);
-          if (prefs.theme) setThemeModeState(prefs.theme);
-          if (prefs.language) setLanguageState(prefs.language);
-          if (prefs.notifications_enabled !== undefined) {
-            setNotificationsEnabled(prefs.notifications_enabled);
-          }
-        }
-      } catch (_) {}
+      await Promise.allSettled([refreshUserData(), fetchUserPreferences()]);
       return { success: true };
     } catch (error) {
       return { success: false, error: error.message };
@@ -210,14 +217,33 @@ export const AppProvider = ({ children }) => {
     }
   };
 
-  const register = async (name, email, password) => {
+  const register = async (name, email, password, avatarFile = null, options = {}) => {
     setAuthLoading(true);
     try {
       const res = await api.auth.register(name, email, password);
-      setUser(res.user);
+      let currentUser = res.user;
+      let avatarError = null;
+
+      if (avatarFile?.uri) {
+        try {
+          const uploadedUser = await api.users.uploadAvatar(avatarFile, {
+            onProgress: options.onAvatarProgress,
+          });
+          currentUser = {
+            ...currentUser,
+            ...uploadedUser,
+            name: uploadedUser.full_name || currentUser?.name,
+          };
+        } catch (avErr) {
+          avatarError = avErr.message || 'Profile photo could not be uploaded right now.';
+          console.warn('Registration avatar upload failed:', avatarError);
+        }
+      }
+
+      setUser(currentUser);
       setIsAuthenticated(true);
-      await refreshUserData();
-      return { success: true };
+      await Promise.allSettled([refreshUserData(), fetchUserPreferences()]);
+      return { success: true, avatarError };
     } catch (error) {
       return { success: false, error: error.message };
     } finally {
@@ -231,7 +257,7 @@ export const AppProvider = ({ children }) => {
       const res = await api.auth.googleLogin(googleUser);
       setUser(res.user);
       setIsAuthenticated(true);
-      await refreshUserData();
+      await Promise.allSettled([refreshUserData(), fetchUserPreferences()]);
       return { success: true };
     } catch (error) {
       return { success: false, error: error.message };
@@ -244,11 +270,17 @@ export const AppProvider = ({ children }) => {
     try {
       await api.auth.logout();
     } catch (_) {}
-    await storage.removeToken();
+    await storage.clearAuthTokens();
     setUser(null);
     setDocuments([]);
     setTasks([]);
+    setQuizzes([]);
     setFlashcards([]);
+    setDashboardStats(EMPTY_DASHBOARD_STATS);
+    setUserPreferences(DEFAULT_PREFERENCES);
+    setNotificationsEnabled(DEFAULT_PREFERENCES.notifications_enabled);
+    setDailyGoalHours(DEFAULT_PREFERENCES.daily_goal_hours);
+    setStudyReminderTime(DEFAULT_PREFERENCES.study_reminder_time);
     setChatMessages([]);
     setChatHistories([]);
     setActiveDocumentContext(null);
@@ -256,45 +288,29 @@ export const AppProvider = ({ children }) => {
     setIsAuthenticated(false);
   };
 
-  const setThemeMode = async (mode) => {
-    setThemeModeState(mode);
-    try {
-      await AsyncStorage.setItem('@studymate_theme', mode);
-      if (isAuthenticated) {
-        await api.users.updatePreferences({ theme: mode });
-      }
-    } catch (e) {
-      console.warn('Failed to persist theme:', e);
-    }
-  };
-
-  const setLanguage = async (lang) => {
-    setLanguageState(lang);
-    try {
-      await AsyncStorage.setItem('@studymate_lang', lang);
-      if (isAuthenticated) {
-        await api.users.updatePreferences({ language: lang });
-      }
-    } catch (e) {
-      console.warn('Failed to persist language:', e);
-    }
-  };
-
   const updateUserPreferences = async (partial) => {
-    setUserPreferences((prev) => ({ ...prev, ...partial }));
-    if (partial.theme) setThemeModeState(partial.theme);
-    if (partial.language) setLanguageState(partial.language);
-    if (partial.notifications_enabled !== undefined) {
-      setNotificationsEnabled(partial.notifications_enabled);
-    }
+    const previous = { ...userPreferences };
+    syncPreferencesState(partial);
     try {
       if (isAuthenticated) {
         const saved = await api.users.updatePreferences(partial);
-        setUserPreferences(saved);
+        syncPreferencesState(saved);
+        return { success: true, preferences: saved };
       }
+      return { success: true, preferences: { ...previous, ...partial } };
     } catch (err) {
       console.warn('Failed to save preferences to backend:', err);
+      syncPreferencesState(previous);
+      return { success: false, error: err.message };
     }
+  };
+
+  const setThemeMode = async (mode) => {
+    return await updateUserPreferences({ theme: mode });
+  };
+
+  const setLanguage = async (lang) => {
+    return await updateUserPreferences({ language: lang });
   };
 
   const refreshUserProfile = useCallback(async () => {
@@ -307,18 +323,35 @@ export const AppProvider = ({ children }) => {
           name: p.full_name || p.name || prev?.name,
         }));
       }
-    } catch (e) {}
+      return p;
+    } catch (e) {
+      return null;
+    }
   }, []);
 
-  const uploadUserAvatar = async (file) => {
+  const uploadUserAvatar = async (file, options = {}) => {
     try {
-      const updatedUser = await api.users.uploadAvatar(file);
+      const updatedUser = await api.users.uploadAvatar(file, options);
       setUser((prev) => ({
         ...prev,
         ...updatedUser,
         name: updatedUser.full_name || prev?.name,
       }));
       return { success: true, avatar_url: updatedUser.avatar_url };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  };
+
+  const removeUserAvatar = async () => {
+    try {
+      const updatedUser = await api.users.removeAvatar();
+      setUser((prev) => ({
+        ...prev,
+        ...updatedUser,
+        name: updatedUser.full_name || prev?.name,
+      }));
+      return { success: true, user: updatedUser };
     } catch (err) {
       return { success: false, error: err.message };
     }
@@ -335,20 +368,51 @@ export const AppProvider = ({ children }) => {
   };
 
   // Document Handlers
-  const refreshDocuments = async () => {
+  const refreshDocuments = useCallback(async (params = {}) => {
     try {
-      const docs = await api.documents.getAll();
+      const docs = await api.documents.getAll(params);
       setDocuments(docs);
       return docs;
     } catch (err) {
       console.warn('Failed to refresh documents:', err);
       return [];
     }
-  };
+  }, []);
 
   const addDocument = (newDoc) => {
     setDocuments((prev) => [newDoc, ...prev.filter((d) => d.id !== newDoc.id)]);
     refreshDashboardStats();
+  };
+
+  const renameDocument = async (id, filename) => {
+    try {
+      const updated = await api.documents.rename(id, filename);
+      setDocuments((prev) => prev.map((d) => (d.id === id ? { ...d, ...updated } : d)));
+      if (activeDocumentContext?.id === id) {
+        setActiveDocumentContext((prev) => ({ ...prev, ...updated }));
+      }
+      return { success: true, document: updated };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  };
+
+  const retryDocument = async (id) => {
+    setDocuments((prev) =>
+      prev.map((d) => (d.id === id ? { ...d, status: 'Processing', processingError: null } : d))
+    );
+    try {
+      const updated = await api.documents.retry(id);
+      setDocuments((prev) => prev.map((d) => (d.id === id ? { ...d, ...updated } : d)));
+      if (activeDocumentContext?.id === id) {
+        setActiveDocumentContext((prev) => ({ ...prev, ...updated }));
+      }
+      refreshDashboardStats();
+      return { success: true, document: updated };
+    } catch (err) {
+      await refreshDocuments();
+      return { success: false, error: err.message };
+    }
   };
 
   const removeDocument = async (id) => {
@@ -438,7 +502,7 @@ export const AppProvider = ({ children }) => {
       id: tempId,
       sender: 'user',
       text,
-      timestamp: 'Just now',
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     };
     setChatMessages((prev) => [...prev, userMsg]);
 
@@ -451,7 +515,15 @@ export const AppProvider = ({ children }) => {
       if (aiReply.conversationId) {
         setActiveConversationId(aiReply.conversationId);
       }
-      setChatMessages((prev) => [...prev, aiReply]);
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          ...aiReply,
+          promptText: text,
+          animateTyping: true,
+          feedback: null,
+        },
+      ]);
       // Refresh chat histories in background
       api.chatHistory.getAll().then(setChatHistories).catch(() => {});
     } catch (error) {
@@ -469,21 +541,95 @@ export const AppProvider = ({ children }) => {
     }
   };
 
+  const regenerateChatMessage = async (aiMessage) => {
+    if (!aiMessage) return;
+    let promptText = aiMessage.promptText;
+
+    if (!promptText) {
+      const idx = chatMessages.findIndex((m) => m.id === aiMessage.id);
+      if (idx > 0) {
+        for (let i = idx - 1; i >= 0; i--) {
+          if (chatMessages[i]?.sender === 'user') {
+            promptText = chatMessages[i].text;
+            break;
+          }
+        }
+      }
+    }
+
+    if (!promptText) return;
+
+    try {
+      const aiReply = await api.ai.chat(
+        promptText,
+        activeDocumentContext?.id,
+        activeConversationId
+      );
+      if (aiReply.conversationId) {
+        setActiveConversationId(aiReply.conversationId);
+      }
+      setChatMessages((prev) =>
+        prev.map((m) =>
+          m.id === aiMessage.id
+            ? {
+                ...aiReply,
+                promptText,
+                animateTyping: true,
+                feedback: null,
+              }
+            : m
+        )
+      );
+      api.chatHistory.getAll().then(setChatHistories).catch(() => {});
+    } catch (error) {
+      setChatMessages((prev) =>
+        prev.map((m) =>
+          m.id === aiMessage.id
+            ? {
+                ...m,
+                text: error.message || 'Could not regenerate response. Please try again.',
+                isError: true,
+                retryText: promptText,
+                animateTyping: false,
+              }
+            : m
+        )
+      );
+    }
+  };
+
+  const setMessageFeedback = (messageId, feedback) => {
+    setChatMessages((prev) =>
+      prev.map((m) => (m.id === messageId ? { ...m, feedback } : m))
+    );
+  };
+
+  const markMessageAnimationDone = useCallback((messageId) => {
+    setChatMessages((prev) =>
+      prev.map((m) => (m.id === messageId && m.animateTyping ? { ...m, animateTyping: false } : m))
+    );
+  }, []);
+
   const loadConversation = async (conversationId) => {
     try {
       setActiveConversationId(conversationId);
       const data = await api.chatHistory.getById(conversationId);
       if (data && data.messages && data.messages.length > 0) {
-        setChatMessages(data.messages);
+        let lastUserPrompt = '';
+        const enriched = data.messages.map((m) => {
+          if (m.sender === 'user') {
+            lastUserPrompt = m.text;
+            return m;
+          }
+          return {
+            ...m,
+            promptText: lastUserPrompt,
+            animateTyping: false,
+          };
+        });
+        setChatMessages(enriched);
       } else {
-        setChatMessages([
-          {
-            id: `msg_welcome_${Date.now()}`,
-            sender: 'ai',
-            text: `Loaded session: "${data?.title || 'Study Session'}". What would you like to explore next?`,
-            timestamp: 'Just now',
-          },
-        ]);
+        setChatMessages([]);
       }
       return data;
     } catch (err) {
@@ -493,14 +639,7 @@ export const AppProvider = ({ children }) => {
 
   const clearChat = () => {
     setActiveConversationId(null);
-    setChatMessages([
-      {
-        id: `msg_welcome_${Date.now()}`,
-        sender: 'ai',
-        text: "New study conversation started! ✨ Ask me any question, request a summary, or let's practice quiz questions together.",
-        timestamp: 'Just now',
-      },
-    ]);
+    setChatMessages([]);
   };
 
   const deleteChatHistory = async (id) => {
@@ -530,6 +669,7 @@ export const AppProvider = ({ children }) => {
   const changeUserPassword = async (currentPassword, newPassword) => {
     try {
       await api.users.changePassword(currentPassword, newPassword);
+      await refreshUserProfile();
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
@@ -546,22 +686,29 @@ export const AppProvider = ({ children }) => {
     const totalItems = totalT + totalF + totalQ;
     const completedItems = completedT + masteredF + totalQ;
 
+    const targetHours = (dailyGoalHours || 2) * 7;
+
     if (totalItems === 0) {
       return {
         percent: 0,
         completedHours: 0,
-        targetHours: 14,
+        targetHours,
         goalText: 'Upload a document or create tasks to begin tracking',
       };
     }
 
     const percent = Math.min(100, Math.round((completedItems / totalItems) * 100));
-    const completedHours = Math.round(completedT * 1.5 + totalQ * 0.5 + masteredF * 0.2);
-    const targetHours = 14;
+    const computedFallbackHours = Math.round((completedT * 1.5 + totalQ * 0.5 + masteredF * 0.2) * 10) / 10;
+    const completedHours =
+      dashboardStats.weeklyStudyHours > 0
+        ? dashboardStats.weeklyStudyHours
+        : dashboardStats.totalStudyHours > 0
+          ? dashboardStats.totalStudyHours
+          : computedFallbackHours;
     const goalText = `${completedT} of ${totalT} study tasks completed`;
 
     return { percent, completedHours, targetHours, goalText };
-  }, [dashboardStats, tasks, flashcards, quizzes]);
+  }, [dashboardStats, tasks, flashcards, quizzes, dailyGoalHours]);
 
   const resetFlashcards = () => {
     setFlashcards((prev) => prev.map((fc) => ({ ...fc, isKnown: false })));
@@ -589,8 +736,10 @@ export const AppProvider = ({ children }) => {
         t,
         userPreferences,
         updateUserPreferences,
+        fetchUserPreferences,
         refreshUserProfile,
         uploadUserAvatar,
+        removeUserAvatar,
         notificationsEnabled,
         setNotificationsEnabled,
         studyReminderTime,
@@ -600,6 +749,8 @@ export const AppProvider = ({ children }) => {
         documents,
         refreshDocuments,
         addDocument,
+        renameDocument,
+        retryDocument,
         removeDocument,
         tasks,
         refreshTasks,
@@ -619,6 +770,9 @@ export const AppProvider = ({ children }) => {
         refreshUserData,
         chatMessages,
         sendChatMessage,
+        regenerateChatMessage,
+        setMessageFeedback,
+        markMessageAnimationDone,
         clearChat,
         chatHistories,
         loadConversation,

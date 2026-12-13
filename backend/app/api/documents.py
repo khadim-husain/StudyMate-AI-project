@@ -1,8 +1,7 @@
 import os
 import uuid
-import shutil
 from typing import List, Optional
-from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, status, Query, BackgroundTasks
+from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Response, status, Query, BackgroundTasks
 from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.core.dependencies import get_current_user
@@ -10,7 +9,7 @@ from app.core.config import settings
 from app.models.user import User
 from app.models.document import Document
 from app.models.chunk import DocumentChunk
-from app.schemas.document import DocumentResponse, DocumentStatusResponse, DocumentDetailResponse
+from app.schemas.document import DocumentResponse, DocumentStatusResponse, DocumentDetailResponse, DocumentUpdateRequest
 from app.rag.ingestion import ingestion_service
 from app.services.storage_service import storage_service
 
@@ -68,6 +67,8 @@ async def upload_document(
 @router.get("", response_model=List[DocumentResponse])
 def list_documents(
     search: Optional[str] = Query(None, description="Filter documents by filename"),
+    status_filter: Optional[str] = Query(None, alias="status", description="Filter by processing status"),
+    sort: Optional[str] = Query("newest", description="Sort order: newest, oldest, name"),
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
     db: Session = Depends(get_db),
@@ -77,7 +78,18 @@ def list_documents(
     q = db.query(Document).filter(Document.user_id == current_user.id)
     if search:
         q = q.filter(Document.filename.ilike(f"%{search.strip()}%"))
-    return q.order_by(Document.created_at.desc()).offset(skip).limit(limit).all()
+    if status_filter and status_filter.strip().lower() in ("pending", "processing", "completed", "failed"):
+        q = q.filter(Document.processing_status == status_filter.strip().lower())
+
+    sort_key = (sort or "newest").strip().lower()
+    if sort_key == "oldest":
+        q = q.order_by(Document.created_at.asc())
+    elif sort_key == "name":
+        q = q.order_by(Document.filename.asc())
+    else:
+        q = q.order_by(Document.created_at.desc())
+
+    return q.offset(skip).limit(limit).all()
 
 @router.get("/{document_id}", response_model=DocumentDetailResponse)
 def get_document(
@@ -143,10 +155,76 @@ def get_document_chunks(
             "chunk_index": c.chunk_index,
             "page_number": c.page_number,
             "content": c.content,
-            "token_count": c.token_count
+            "token_count": getattr(c, "token_count", len((c.content or "").split()))
         }
         for c in chunks
     ]
+
+@router.patch("/{document_id}", response_model=DocumentResponse)
+def rename_document(
+    document_id: str,
+    payload: DocumentUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Rename a document belonging to the authenticated user."""
+    doc = db.query(Document).filter(Document.id == document_id, Document.user_id == current_user.id).first()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+
+    clean_name = os.path.basename(payload.filename.strip())
+    if not clean_name:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Filename cannot be empty.")
+    if not clean_name.lower().endswith(".pdf"):
+        clean_name = f"{clean_name}.pdf"
+
+    doc.filename = clean_name[:255]
+    db.commit()
+    db.refresh(doc)
+    return doc
+
+
+@router.post("/{document_id}/retry", response_model=DocumentResponse)
+def retry_document_processing(
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Retry PDF extraction and vector indexing for a document."""
+    doc = db.query(Document).filter(Document.id == document_id, Document.user_id == current_user.id).first()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+
+    ingestion_service.process_document(db, doc.id)
+    db.refresh(doc)
+    return doc
+
+
+@router.get("/{document_id}/file")
+def get_document_file(
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Stream the original PDF bytes for authenticated document preview."""
+    doc = db.query(Document).filter(Document.id == document_id, Document.user_id == current_user.id).first()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+
+    file_bytes = storage_service.get_file_bytes(doc.storage_path)
+    if file_bytes is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="PDF file not found in storage.")
+
+    safe_disp_name = os.path.basename(doc.filename or "document.pdf").replace('"', "")
+    return Response(
+        content=file_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="{safe_disp_name}"',
+            "Cache-Control": "private, max-age=3600",
+        },
+    )
+
 
 @router.delete("/{document_id}", status_code=status.HTTP_200_OK)
 def delete_document(

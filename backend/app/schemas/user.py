@@ -8,6 +8,13 @@ class UserResponse(BaseModel):
     full_name: str
     email: EmailStr
     avatar_url: str | None = None
+    bio: str | None = None
+    institution: str | None = None
+    study_field: str | None = None
+    academic_level: str = "Undergraduate"
+    auth_provider: str = "local"
+    email_verified: bool = False
+    has_password: bool = True
     created_at: datetime
     updated_at: datetime
 
@@ -15,9 +22,13 @@ class UserUpdate(BaseModel):
     full_name: str | None = None
     email: EmailStr | None = None
     avatar_url: str | None = None
+    bio: str | None = Field(default=None, max_length=500)
+    institution: str | None = Field(default=None, max_length=150)
+    study_field: str | None = Field(default=None, max_length=120)
+    academic_level: str | None = Field(default=None, max_length=60)
 
 class PasswordChangeRequest(BaseModel):
-    current_password: str = Field(..., min_length=6)
+    current_password: str | None = None
     new_password: str = Field(..., min_length=6)
 
 class UserPreferenceResponse(BaseModel):
@@ -33,6 +44,8 @@ class UserPreferenceResponse(BaseModel):
     doc_processing_notifications: bool
     theme: str
     language: str
+    daily_goal_hours: int = 2
+    study_reminder_time: str = "18:00"
 
 class UserPreferenceUpdate(BaseModel):
     notifications_enabled: bool | None = None
@@ -43,3 +56,5 @@ class UserPreferenceUpdate(BaseModel):
     doc_processing_notifications: bool | None = None
     theme: str | None = None
     language: str | None = None
+    daily_goal_hours: int | None = Field(default=None, ge=1, le=16)
+    study_reminder_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")

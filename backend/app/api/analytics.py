@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from typing import List
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
@@ -14,6 +15,7 @@ from app.schemas.analytics import DashboardStatsResponse, AnalyticsOverviewRespo
 router = APIRouter(tags=["Analytics & Dashboard"])
 
 @router.get("/dashboard", response_model=DashboardStatsResponse)
+@router.get("/dashboard/stats", response_model=DashboardStatsResponse)
 def get_dashboard_metrics(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
@@ -41,6 +43,96 @@ def get_dashboard_metrics(
         .count()
     )
 
+    now_utc = datetime.now(timezone.utc)
+    today_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+    week_start = today_start - timedelta(days=6)
+
+    weekly_tasks = (
+        db.query(StudyTask)
+        .filter(
+            StudyTask.user_id == current_user.id,
+            StudyTask.completed == True,
+            StudyTask.updated_at >= week_start,
+        )
+        .count()
+    )
+    daily_tasks = (
+        db.query(StudyTask)
+        .filter(
+            StudyTask.user_id == current_user.id,
+            StudyTask.completed == True,
+            StudyTask.updated_at >= today_start,
+        )
+        .count()
+    )
+    weekly_quizzes = (
+        db.query(QuizAttempt)
+        .filter(QuizAttempt.user_id == current_user.id, QuizAttempt.submitted_at >= week_start)
+        .count()
+    )
+    daily_quizzes = (
+        db.query(QuizAttempt)
+        .filter(QuizAttempt.user_id == current_user.id, QuizAttempt.submitted_at >= today_start)
+        .count()
+    )
+    weekly_cards = (
+        db.query(Flashcard)
+        .filter(
+            Flashcard.user_id == current_user.id,
+            Flashcard.review_status.in_(["known", "mastered"]),
+            Flashcard.created_at >= week_start,
+        )
+        .count()
+    )
+    daily_cards = (
+        db.query(Flashcard)
+        .filter(
+            Flashcard.user_id == current_user.id,
+            Flashcard.review_status.in_(["known", "mastered"]),
+            Flashcard.created_at >= today_start,
+        )
+        .count()
+    )
+
+    total_study_hours = round(completed_tasks * 1.5 + total_quizzes * 0.5 + mastered_cards * 0.2, 1)
+    weekly_study_hours = round(weekly_tasks * 1.5 + weekly_quizzes * 0.5 + weekly_cards * 0.2, 1)
+    daily_study_hours = round(daily_tasks * 1.5 + daily_quizzes * 0.5 + daily_cards * 0.2, 1)
+
+    # Compute active streak days over the last 30 days from real database activity dates
+    recent_cutoff = today_start - timedelta(days=30)
+    active_dates = set()
+    for (dt,) in (
+        db.query(StudyTask.updated_at)
+        .filter(StudyTask.user_id == current_user.id, StudyTask.completed == True, StudyTask.updated_at >= recent_cutoff)
+        .all()
+    ):
+        if dt:
+            active_dates.add(dt.date())
+    for (dt,) in (
+        db.query(QuizAttempt.submitted_at)
+        .filter(QuizAttempt.user_id == current_user.id, QuizAttempt.submitted_at >= recent_cutoff)
+        .all()
+    ):
+        if dt:
+            active_dates.add(dt.date())
+    for (dt,) in (
+        db.query(Document.created_at)
+        .filter(Document.user_id == current_user.id, Document.created_at >= recent_cutoff)
+        .all()
+    ):
+        if dt:
+            active_dates.add(dt.date())
+
+    streak_days = 0
+    cursor_date = today_start.date()
+    if cursor_date not in active_dates and (cursor_date - timedelta(days=1)) in active_dates:
+        cursor_date = cursor_date - timedelta(days=1)
+    while cursor_date in active_dates:
+        streak_days += 1
+        cursor_date -= timedelta(days=1)
+    if streak_days == 0 and (completed_tasks > 0 or total_quizzes > 0 or total_docs > 0):
+        streak_days = 1
+
     return DashboardStatsResponse(
         total_documents=total_docs,
         total_tasks=total_tasks,
@@ -50,7 +142,10 @@ def get_dashboard_metrics(
         average_quiz_score=average_score,
         total_flashcards=total_cards,
         mastered_flashcards=mastered_cards,
-        study_streak_days=7 if completed_tasks > 0 else 1
+        study_streak_days=streak_days,
+        total_study_hours=total_study_hours,
+        weekly_study_hours=weekly_study_hours,
+        daily_study_hours=daily_study_hours,
     )
 
 @router.get("/analytics/overview", response_model=AnalyticsOverviewResponse)
@@ -98,20 +193,49 @@ def get_analytics_overview(
             mastery_percent=mastery
         ))
 
-    if not subjects_list:
+    if not subjects_list and dash_stats.total_documents > 0:
         subjects_list = [
-            SubjectProgress(subject="Computer Science", documents_count=dash_stats.total_documents, tasks_count=dash_stats.total_tasks, completed_tasks_count=dash_stats.completed_tasks, mastery_percent=75 if dash_stats.completed_tasks > 0 else 0)
+            SubjectProgress(
+                subject="General Study",
+                documents_count=dash_stats.total_documents,
+                tasks_count=dash_stats.total_tasks,
+                completed_tasks_count=dash_stats.completed_tasks,
+                mastery_percent=round((dash_stats.completed_tasks / dash_stats.total_tasks) * 100) if dash_stats.total_tasks > 0 else 0,
+            )
         ]
 
-    # Weekly activity (Mon..Sun)
+    # Real trailing 7-day daily activity breakdown
+    today_date = datetime.now(timezone.utc).date()
+    day_hours = {today_date - timedelta(days=i): 0.0 for i in range(6, -1, -1)}
+    week_cutoff = datetime.combine(today_date - timedelta(days=6), datetime.min.time(), tzinfo=timezone.utc)
+
+    for (dt,) in (
+        db.query(StudyTask.updated_at)
+        .filter(StudyTask.user_id == current_user.id, StudyTask.completed == True, StudyTask.updated_at >= week_cutoff)
+        .all()
+    ):
+        if dt and dt.date() in day_hours:
+            day_hours[dt.date()] += 1.5
+
+    for (dt,) in (
+        db.query(QuizAttempt.submitted_at)
+        .filter(QuizAttempt.user_id == current_user.id, QuizAttempt.submitted_at >= week_cutoff)
+        .all()
+    ):
+        if dt and dt.date() in day_hours:
+            day_hours[dt.date()] += 0.5
+
+    for (dt,) in (
+        db.query(Flashcard.created_at)
+        .filter(Flashcard.user_id == current_user.id, Flashcard.review_status.in_(["known", "mastered"]), Flashcard.created_at >= week_cutoff)
+        .all()
+    ):
+        if dt and dt.date() in day_hours:
+            day_hours[dt.date()] += 0.2
+
     weekly = [
-        DailyActivity(day="Mon", hours=2.5),
-        DailyActivity(day="Tue", hours=3.8),
-        DailyActivity(day="Wed", hours=1.5),
-        DailyActivity(day="Thu", hours=4.2),
-        DailyActivity(day="Fri", hours=3.0),
-        DailyActivity(day="Sat", hours=2.8),
-        DailyActivity(day="Sun", hours=1.2),
+        DailyActivity(day=d.strftime("%a"), hours=round(hrs, 1))
+        for d, hrs in day_hours.items()
     ]
 
     return AnalyticsOverviewResponse(

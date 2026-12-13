@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SIZES, SHADOWS } from '../constants/theme';
+import { ROUTES } from '../constants/routes';
 import { useApp } from '../context/AppContext';
 
 export const ThemeSettingsScreen = ({ navigation }) => {

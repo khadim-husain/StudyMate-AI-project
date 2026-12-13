@@ -63,24 +63,16 @@ export const PDFUploadScreen = ({ navigation }) => {
     setIsUploading(true);
     setErrorState(null);
     setCurrentStep(1);
-    setProgressPercent(25);
+    setProgressPercent(15);
 
     try {
-      // Step 2: Extracting text
-      const t1 = setTimeout(() => {
-        setCurrentStep(2);
-        setProgressPercent(50);
-      }, 500);
-
-      // Step 3: Semantic chunking & indexing
-      const t2 = setTimeout(() => {
-        setCurrentStep(3);
-        setProgressPercent(75);
-      }, 1000);
-
-      const newDoc = await api.documents.upload(selectedFile);
-      clearTimeout(t1);
-      clearTimeout(t2);
+      const newDoc = await api.documents.upload(selectedFile, {
+        onProgress: (pct) => {
+          setProgressPercent(pct);
+          if (pct >= 30 && pct < 70) setCurrentStep(2);
+          else if (pct >= 70 && pct < 100) setCurrentStep(3);
+        },
+      });
 
       setCurrentStep(4);
       setProgressPercent(100);
@@ -91,7 +83,7 @@ export const PDFUploadScreen = ({ navigation }) => {
         navigation.navigate(ROUTES.DOCUMENT_DETAILS, {
           documentId: newDoc.id,
         });
-      }, 800);
+      }, 600);
     } catch (err) {
       setErrorState(err.message || 'Processing failed. Please check the PDF format and retry.');
       setCurrentStep(0);
@@ -243,13 +235,6 @@ export const PDFUploadScreen = ({ navigation }) => {
               </View>
               <Text style={styles.progressText}>{progressPercent}%</Text>
             </View>
-          </View>
-        )}
-
-        {errorState && (
-          <View style={styles.errorBox}>
-            <Ionicons name="alert-circle" size={18} color={COLORS.danger} />
-            <Text style={styles.errorText}>{errorState}</Text>
           </View>
         )}
       </ScrollView>

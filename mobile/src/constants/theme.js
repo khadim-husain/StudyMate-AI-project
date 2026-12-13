@@ -132,3 +132,58 @@ export const SHADOWS = {
     elevation: 1,
   },
 };
+
+
+export const SPACING = {
+  xs: 4,
+  sm: 8,
+  md: 12,
+  lg: 16,
+  xl: 20,
+  xxl: 24,
+  xxxl: 32,
+};
+
+export const TYPOGRAPHY = {
+  heroTitle: {
+    fontSize: 24,
+    fontWeight: '800',
+    letterSpacing: -0.4,
+    lineHeight: 30,
+  },
+  sectionTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    letterSpacing: -0.2,
+    lineHeight: 22,
+  },
+  cardTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    lineHeight: 20,
+  },
+  body: {
+    fontSize: 14,
+    fontWeight: '400',
+    lineHeight: 20,
+  },
+  caption: {
+    fontSize: 12,
+    fontWeight: '500',
+    lineHeight: 16,
+  },
+  overline: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+  },
+};
+
+export const getCardSurface = (themeColors, isDark = false) => ({
+  backgroundColor: themeColors?.surface || COLORS.surface,
+  borderRadius: SIZES.radiusLg,
+  borderWidth: 1,
+  borderColor: themeColors?.border || COLORS.borderLight,
+  ...(isDark ? {} : SHADOWS.subtle),
+});

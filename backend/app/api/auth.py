@@ -9,7 +9,7 @@ from google.oauth2 import id_token
 from google.auth.transport import requests
 
 from app.db.session import get_db
-from app.core.security import hash_password, verify_password, create_access_token, create_refresh_token
+from app.core.security import hash_password, verify_password, create_access_token, create_refresh_token, decode_token
 from app.core.dependencies import get_current_user
 from app.core.config import settings
 from app.models.user import User
@@ -229,71 +229,70 @@ def reset_password(payload: ResetPasswordRequest, db: Session = Depends(get_db))
 @router.post("/google", response_model=TokenResponse)
 def google_auth(payload: GoogleAuthRequest, db: Session = Depends(get_db)):
     """
-    Authenticate or register via Google OAuth.
-    Verifies Google ID token cryptographically using google-auth library against Google's public certs.
-    Links existing user accounts by email or creates a new user profile.
+    Authenticate or register via Google OAuth using a cryptographically verified Google ID token.
+    Validates signature, issuer, audience, expiration, and verified email via google-auth.
     """
-    email_clean = (payload.email or "").lower().strip()
-    full_name = (payload.name or "").strip()
-    avatar_url = payload.avatar_url
-    google_sub = None
+    allowed_audiences = [
+        cid.strip()
+        for cid in [
+            settings.GOOGLE_CLIENT_ID_WEB,
+            settings.GOOGLE_CLIENT_ID_ANDROID,
+            settings.GOOGLE_CLIENT_ID_IOS,
+        ]
+        if cid and cid.strip() and "placeholder" not in cid.lower()
+    ]
 
-    # Cryptographically verify id_token if provided
-    if payload.id_token:
-        try:
-            req = requests.Request()
-            allowed_audiences = [
-                cid for cid in [
-                    settings.GOOGLE_CLIENT_ID_WEB,
-                    settings.GOOGLE_CLIENT_ID_ANDROID,
-                    settings.GOOGLE_CLIENT_ID_IOS,
-                ] if cid
-            ]
-            
-            # Verify signature with Google public certificates
-            id_info = id_token.verify_oauth2_token(
-                payload.id_token,
-                req,
-                audience=allowed_audiences[0] if len(allowed_audiences) == 1 else None
-            )
-
-            # If audiences configured and multiple, verify token matches one
-            if allowed_audiences and len(allowed_audiences) > 1:
-                token_aud = id_info.get("aud")
-                if token_aud not in allowed_audiences:
-                    logger.warning(f"Google token aud '{token_aud}' not in configured audiences: {allowed_audiences}")
-
-            email_clean = (id_info.get("email") or email_clean).lower().strip()
-            full_name = id_info.get("name") or full_name or "Google Student"
-            avatar_url = id_info.get("picture") or avatar_url
-            google_sub = id_info.get("sub")
-
-        except Exception as exc:
-            logger.warning(f"Google ID token cryptographic validation note: {exc}")
-            # If Google Client IDs are explicitly configured in production, enforce strict token failure
-            if any([settings.GOOGLE_CLIENT_ID_WEB, settings.GOOGLE_CLIENT_ID_ANDROID]):
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail=f"Google authentication failed: {str(exc)}"
-                )
-
-    if not email_clean:
+    if not allowed_audiences:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="A valid email address is required for Google authentication."
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google OAuth is not configured on this server. Add Google Client IDs to backend environment variables.",
         )
 
-    # Find existing user by Google sub or email
-    user = None
-    if google_sub:
-        user = db.query(User).filter(User.google_sub == google_sub).first()
+    try:
+        req = requests.Request()
+        # Validate signature & exp; verify issuer and multi-platform audience explicitly below.
+        id_info = id_token.verify_oauth2_token(
+            payload.id_token,
+            req,
+            audience=None,
+        )
+
+        issuer = id_info.get("iss")
+        if issuer not in ("accounts.google.com", "https://accounts.google.com"):
+            raise ValueError("Invalid Google token issuer.")
+
+        token_aud = id_info.get("aud")
+        if token_aud not in allowed_audiences:
+            raise ValueError("Google token audience does not match any configured StudyMate OAuth client.")
+
+        if not id_info.get("email_verified"):
+            raise ValueError("Google account email is not verified.")
+
+        email_clean = (id_info.get("email") or "").lower().strip()
+        google_sub = (id_info.get("sub") or "").strip()
+        if not email_clean or not google_sub:
+            raise ValueError("Google token is missing verified email or subject identifier.")
+
+        full_name = (id_info.get("name") or email_clean.split("@")[0] or "Google Student").strip()
+        avatar_url = id_info.get("picture")
+
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning(f"Google ID token verification rejected: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Invalid or expired Google credential: {str(exc)}",
+        )
+
+    # Safe account lookup/linking by verified google_sub first, then verified email
+    user = db.query(User).filter(User.google_sub == google_sub).first()
     if not user:
         user = db.query(User).filter(User.email == email_clean).first()
 
     if not user:
-        # Create brand-new user record
         user = User(
-            full_name=full_name or "Google Student",
+            full_name=full_name[:150],
             email=email_clean,
             password_hash=None,
             avatar_url=avatar_url,
@@ -305,9 +304,8 @@ def google_auth(payload: GoogleAuthRequest, db: Session = Depends(get_db)):
         db.commit()
         db.refresh(user)
     else:
-        # Link existing user with Google sub and update avatar if missing
         updated = False
-        if google_sub and not user.google_sub:
+        if not user.google_sub:
             user.google_sub = google_sub
             updated = True
         if avatar_url and not user.avatar_url:
@@ -318,14 +316,46 @@ def google_auth(payload: GoogleAuthRequest, db: Session = Depends(get_db)):
             updated = True
         if updated:
             db.commit()
+            db.refresh(user)
 
-    access_token = create_access_token(subject=user.id)
+    access_token = create_access_token(subject=user.id, extra_claims={"email": user.email})
     refresh_token = create_refresh_token(subject=user.id)
 
     return TokenResponse(
         access_token=access_token,
         token_type="bearer",
         refresh_token=refresh_token,
+        expires_in_minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES,
+    )
+
+
+@router.post("/refresh", response_model=TokenResponse)
+def refresh_access_token(payload: RefreshTokenRequest, db: Session = Depends(get_db)):
+    """Exchange a valid JWT refresh token for fresh access and refresh tokens."""
+    try:
+        decoded = decode_token(payload.refresh_token)
+        user_id = decoded.get("sub")
+        if not user_id or decoded.get("type") != "refresh":
+            raise ValueError("Invalid refresh token payload.")
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired refresh token. Please sign in again.",
+        )
+
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User associated with this token no longer exists.",
+        )
+
+    access_token = create_access_token(subject=user.id, extra_claims={"email": user.email})
+    new_refresh_token = create_refresh_token(subject=user.id)
+    return TokenResponse(
+        access_token=access_token,
+        token_type="bearer",
+        refresh_token=new_refresh_token,
         expires_in_minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES,
     )
 

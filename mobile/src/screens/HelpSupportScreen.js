@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SIZES, SHADOWS } from '../constants/theme';
+import { ROUTES } from '../constants/routes';
 import { api } from '../services/api';
 import { useApp } from '../context/AppContext';
 import { PrimaryButton } from '../components/PrimaryButton';
@@ -289,6 +290,14 @@ export const HelpSupportScreen = ({ navigation }) => {
             ) : null}
 
             <View style={[styles.formCard, SHADOWS.subtle]}>
+              {user?.email ? (
+                <View style={styles.accountContextRow}>
+                  <Ionicons name="person-circle-outline" size={16} color={COLORS.primary} style={{ marginRight: 6 }} />
+                  <Text style={styles.accountContextText}>
+                    Submitting as {user?.full_name || 'Student'} ({user.email})
+                  </Text>
+                </View>
+              ) : null}
               <Text style={styles.fieldLabel}>Topic Category</Text>
               <View style={styles.categoryPillsRow}>
                 {CATEGORIES.map((cat) => {
@@ -346,9 +355,19 @@ export const HelpSupportScreen = ({ navigation }) => {
         {/* TAB 3: Ticket History */}
         {activeTab === 'history' && (
           <View>
-            <View style={styles.sectionHeaderBox}>
-              <Text style={styles.sectionTitle}>Support Inquiries</Text>
-              <Text style={styles.sectionSub}>Track status and responses to your submitted tickets.</Text>
+            <View style={styles.historyHeaderRow}>
+              <View style={[styles.sectionHeaderBox, { flex: 1 }]}>
+                <Text style={styles.sectionTitle}>Support Inquiries</Text>
+                <Text style={styles.sectionSub}>Track status and responses to your submitted tickets.</Text>
+              </View>
+              <TouchableOpacity
+                onPress={fetchTickets}
+                disabled={loadingTickets}
+                style={styles.refreshBtn}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <Ionicons name="refresh" size={18} color={COLORS.primary} />
+              </TouchableOpacity>
             </View>
 
             {loadingTickets ? (
@@ -658,5 +677,37 @@ const getStyles = (colors, isDark) =>
     ticketDate: {
       fontSize: 11,
       color: colors.textMuted,
+    },
+    accountContextRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: isDark ? '#0F172A' : '#F8FAFC',
+      paddingVertical: 8,
+      paddingHorizontal: 10,
+      borderRadius: 10,
+      marginBottom: 14,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    accountContextText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: colors.textSecondary,
+      flex: 1,
+    },
+    historyHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      justifyContent: 'space-between',
+      gap: 12,
+    },
+    refreshBtn: {
+      width: 36,
+      height: 36,
+      borderRadius: 18,
+      backgroundColor: isDark ? '#1E1B4B' : '#EDE9FE',
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginTop: 2,
     },
   });

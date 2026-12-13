@@ -1,6 +1,7 @@
 import { Platform, NativeModules } from 'react-native';
 import Constants from 'expo-constants';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { formatDocumentTitle, formatFileSize } from '../utils/formatters';
 import {
   MOCK_USER,
   MOCK_DOCUMENTS,
@@ -48,6 +49,19 @@ AsyncStorage.getItem(SERVER_URL_KEY).then((stored) => {
  */
 export const getServerCandidates = () => {
   const candidates = [];
+
+  // Web running locally on laptop: prioritize local backend directly
+  if (
+    Platform.OS === 'web' &&
+    typeof window !== 'undefined' &&
+    window.location &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+  ) {
+    const localWebUrl = `http://${window.location.hostname}:8000/api/v1`;
+    if (!candidates.includes(localWebUrl)) {
+      candidates.push(localWebUrl);
+    }
+  }
 
   // 1. Build-time or runtime environment variable override (e.g. for EAS production builds or custom tunnels)
   const envApiUrl = process.env.EXPO_PUBLIC_API_URL;
@@ -162,6 +176,21 @@ export const getActiveServerUrl = () => {
   return getBackendBaseUrl();
 };
 
+export const getBackendRootUrl = () => {
+  return getBackendBaseUrl().replace(/\/api\/v1\/?$/, '');
+};
+
+export const resolveAssetUrl = (assetPath) => {
+  if (!assetPath || typeof assetPath !== 'string') return null;
+  const trimmed = assetPath.trim();
+  if (!trimmed) return null;
+  if (/^(https?:|data:|blob:|file:|content:)/i.test(trimmed)) {
+    return trimmed;
+  }
+  const normalizedPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  return `${getBackendRootUrl()}${normalizedPath}`;
+};
+
 export const testServerConnection = async (baseUrl) => {
   const rootUrl = baseUrl.replace(/\/api\/v1\/?$/, '');
   const healthEndpoint = `${rootUrl}/api/v1/health`;
@@ -207,6 +236,7 @@ export const probeBestServer = async () => {
 export const API_BASE_URL = getBackendBaseUrl();
 
 const TOKEN_KEY = '@studymate_auth_token';
+const REFRESH_TOKEN_KEY = '@studymate_refresh_token';
 
 export const storage = {
   async saveToken(token) {
@@ -231,6 +261,124 @@ export const storage = {
       console.warn('Error removing auth token:', e);
     }
   },
+  async saveRefreshToken(token) {
+    try {
+      if (token) await AsyncStorage.setItem(REFRESH_TOKEN_KEY, token);
+    } catch (e) {
+      console.warn('Error saving refresh token:', e);
+    }
+  },
+  async getRefreshToken() {
+    try {
+      return await AsyncStorage.getItem(REFRESH_TOKEN_KEY);
+    } catch (e) {
+      console.warn('Error reading refresh token:', e);
+      return null;
+    }
+  },
+  async removeRefreshToken() {
+    try {
+      await AsyncStorage.removeItem(REFRESH_TOKEN_KEY);
+    } catch (e) {
+      console.warn('Error removing refresh token:', e);
+    }
+  },
+  async clearAuthTokens() {
+    await Promise.allSettled([
+      AsyncStorage.removeItem(TOKEN_KEY),
+      AsyncStorage.removeItem(REFRESH_TOKEN_KEY),
+    ]);
+  },
+};
+
+let inFlightRefreshPromise = null;
+
+const isAuthPublicEndpoint = (endpoint = '') =>
+  /^\/auth\/(login|register|google|refresh|forgot-password|reset-password|verify-reset-token)/i.test(
+    endpoint
+  );
+
+export const refreshAccessToken = async () => {
+  if (inFlightRefreshPromise) {
+    return inFlightRefreshPromise;
+  }
+
+  inFlightRefreshPromise = (async () => {
+    const refreshToken = await storage.getRefreshToken();
+    if (!refreshToken) return null;
+
+    const candidates = getServerCandidates();
+    for (const candidateBase of candidates) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 12000);
+        const res = await fetch(`${candidateBase}/auth/refresh`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'bypass-tunnel-reminder': 'true',
+            'Bypass-Tunnel-Reminder': 'true',
+          },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+
+        if (res.status >= 502 && res.status <= 504) {
+          continue;
+        }
+        if (!res.ok) {
+          await storage.clearAuthTokens();
+          return null;
+        }
+        const data = await res.json().catch(() => null);
+        if (data?.access_token) {
+          await storage.saveToken(data.access_token);
+          if (data.refresh_token) {
+            await storage.saveRefreshToken(data.refresh_token);
+          }
+          return data.access_token;
+        }
+        return null;
+      } catch (_) {
+        // Try next candidate
+      }
+    }
+    return null;
+  })();
+
+  try {
+    return await inFlightRefreshPromise;
+  } finally {
+    inFlightRefreshPromise = null;
+  }
+};
+
+const isPrivateLanUrl = (url) =>
+  /^http:\/\/(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/i.test(url || '');
+
+const isEnvPrimaryUrl = (url) => {
+  const envUrl = process.env.EXPO_PUBLIC_API_URL;
+  if (!envUrl || !envUrl.startsWith('http') || !url) return false;
+  const normalizedEnv = envUrl.replace(/\/+$/, '').replace(/\/api\/v1$/, '');
+  return url.startsWith(normalizedEnv);
+};
+
+const getCandidateTimeout = (candidateBase, endpoint = '', customTimeout = 0, isUpload = false) => {
+  if (customTimeout > 0) return customTimeout;
+  const isConfirmed = activeBackendUrl === candidateBase;
+  const isLocal = /^http:\/\/(localhost|127\.0\.0\.1)(:|\/)/i.test(candidateBase);
+  const isAiOrDocEndpoint =
+    isUpload ||
+    /\/(chat|summaries|quizzes|flashcards|documents)/i.test(endpoint);
+
+  if (isConfirmed || isEnvPrimaryUrl(candidateBase) || isLocal) {
+    return isAiOrDocEndpoint ? 65000 : 25000;
+  }
+  if (isPrivateLanUrl(candidateBase)) {
+    return 5000;
+  }
+  return isAiOrDocEndpoint ? 30000 : 12000;
 };
 
 /**
@@ -238,13 +386,21 @@ export const storage = {
  * Automatically tries fallback candidates if a candidate is unreachable.
  */
 async function request(endpoint, options = {}) {
+  const { timeout: customTimeout, signal: externalSignal, retryOnAuth = true, ...fetchOptions } = options;
+  if (externalSignal?.aborted) {
+    const abortErr = new Error('Request aborted');
+    abortErr.name = 'AbortError';
+    abortErr.isCallerAborted = true;
+    throw abortErr;
+  }
+
   const token = await storage.getToken();
   const headers = {
     'Content-Type': 'application/json',
     'bypass-tunnel-reminder': 'true',
     'Bypass-Tunnel-Reminder': 'true',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...options.headers,
+    ...fetchOptions.headers,
   };
 
   const candidates = getServerCandidates();
@@ -252,20 +408,29 @@ async function request(endpoint, options = {}) {
 
   for (let i = 0; i < candidates.length; i++) {
     const candidateBase = candidates[i];
-    const isFirstCandidate = i === 0;
-    // Timeout shorter (6s) on initial probe if candidate might be blocked, 15s for confirmed
-    const timeoutDuration = candidates.length > 1 && isFirstCandidate ? 7000 : 15000;
+    const timeoutDuration = getCandidateTimeout(candidateBase, endpoint, customTimeout);
 
     const controller = new AbortController();
+    let abortedByCaller = false;
+    const onExternalAbort = () => {
+      abortedByCaller = true;
+      controller.abort();
+    };
+    if (externalSignal) {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
     const timeoutId = setTimeout(() => controller.abort(), timeoutDuration);
 
     try {
       const response = await fetch(`${candidateBase}${endpoint}`, {
-        ...options,
+        ...fetchOptions,
         headers,
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
 
       // Handle proxy/gateway offline codes (502 Bad Gateway, 503 Service Unavailable, 504 Gateway Timeout)
       if (response.status >= 502 && response.status <= 504) {
@@ -284,6 +449,13 @@ async function request(endpoint, options = {}) {
       }
 
       const data = await response.json().catch(() => ({}));
+
+      if (response.status === 401 && retryOnAuth && !isAuthPublicEndpoint(endpoint)) {
+        const refreshed = await refreshAccessToken();
+        if (refreshed) {
+          return await request(endpoint, { ...options, retryOnAuth: false });
+        }
+      }
 
       if (!response.ok) {
         let errorMsg = '';
@@ -330,6 +502,15 @@ async function request(endpoint, options = {}) {
       return data;
     } catch (error) {
       clearTimeout(timeoutId);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+      if (abortedByCaller || externalSignal?.aborted) {
+        const abortErr = new Error('Request aborted');
+        abortErr.name = 'AbortError';
+        abortErr.isCallerAborted = true;
+        throw abortErr;
+      }
       lastError = error;
 
       // Check if error is a network routing/timeout error that warrants trying next candidate
@@ -372,8 +553,16 @@ async function request(endpoint, options = {}) {
  * Bypasses Expo fetch FormData serializer using XMLHttpRequest on Native to prevent
  * "Unsupported FormDataPart implementation" errors.
  */
-async function uploadFile(endpoint, file, fieldName = 'file') {
-  const token = await storage.getToken();
+async function uploadFile(endpoint, file, fieldName = 'file', options = {}) {
+  const { onProgress, signal: externalSignal, retryOnAuth = true } = options;
+  if (externalSignal?.aborted) {
+    const abortErr = new Error('Upload cancelled');
+    abortErr.name = 'AbortError';
+    abortErr.isCallerAborted = true;
+    throw abortErr;
+  }
+
+  let token = await storage.getToken();
   const candidates = getServerCandidates();
   let lastError = null;
 
@@ -399,9 +588,13 @@ async function uploadFile(endpoint, file, fieldName = 'file') {
               throw new Error('No valid file or URI provided for web upload.');
             }
 
-            const isConfirmed = activeBackendUrl === candidateBase;
+            onProgress?.(20);
             const controller = new AbortController();
-            const timeoutDuration = isConfirmed ? 60000 : 7000;
+            const onAbort = () => controller.abort();
+            if (externalSignal) {
+              externalSignal.addEventListener('abort', onAbort, { once: true });
+            }
+            const timeoutDuration = getCandidateTimeout(candidateBase, endpoint, 0, true);
             const timeoutId = setTimeout(() => controller.abort(), timeoutDuration);
 
             const response = await fetch(uploadUrl, {
@@ -415,6 +608,10 @@ async function uploadFile(endpoint, file, fieldName = 'file') {
               signal: controller.signal,
             });
             clearTimeout(timeoutId);
+            if (externalSignal) {
+              externalSignal.removeEventListener('abort', onAbort);
+            }
+            onProgress?.(90);
 
             const resJson = await response.json().catch(() => ({}));
             if (!response.ok) {
@@ -429,6 +626,7 @@ async function uploadFile(endpoint, file, fieldName = 'file') {
               reject(err);
               return;
             }
+            onProgress?.(100);
             resolve(resJson);
           } else {
             // On Native (Android / iOS):
@@ -444,8 +642,7 @@ async function uploadFile(endpoint, file, fieldName = 'file') {
 
             const xhr = new XMLHttpRequest();
             xhr.open('POST', uploadUrl);
-            const isConfirmed = activeBackendUrl === candidateBase;
-            xhr.timeout = isConfirmed ? 60000 : 7000;
+            xhr.timeout = getCandidateTimeout(candidateBase, endpoint, 0, true);
 
             xhr.setRequestHeader('bypass-tunnel-reminder', 'true');
             xhr.setRequestHeader('Bypass-Tunnel-Reminder', 'true');
@@ -454,7 +651,24 @@ async function uploadFile(endpoint, file, fieldName = 'file') {
               xhr.setRequestHeader('Authorization', `Bearer ${token}`);
             }
 
+            if (xhr.upload && onProgress) {
+              xhr.upload.onprogress = (evt) => {
+                if (evt.lengthComputable && evt.total > 0) {
+                  const pct = Math.min(95, Math.max(5, Math.round((evt.loaded / evt.total) * 95)));
+                  onProgress(pct);
+                }
+              };
+            }
+
+            const onAbort = () => xhr.abort();
+            if (externalSignal) {
+              externalSignal.addEventListener('abort', onAbort, { once: true });
+            }
+
             xhr.onload = () => {
+              if (externalSignal) {
+                externalSignal.removeEventListener('abort', onAbort);
+              }
               let resJson = {};
               try {
                 resJson = JSON.parse(xhr.responseText);
@@ -463,6 +677,7 @@ async function uploadFile(endpoint, file, fieldName = 'file') {
               }
 
               if (xhr.status >= 200 && xhr.status < 300) {
+                onProgress?.(100);
                 resolve(resJson);
               } else {
                 let errorMsg = 'Upload failed';
@@ -482,14 +697,27 @@ async function uploadFile(endpoint, file, fieldName = 'file') {
             };
 
             xhr.onerror = () => {
+              if (externalSignal) {
+                externalSignal.removeEventListener('abort', onAbort);
+              }
               const err = new Error(`Network request failed during upload to ${candidateBase}`);
               err.isNetworkError = true;
               reject(err);
             };
 
             xhr.ontimeout = () => {
+              if (externalSignal) {
+                externalSignal.removeEventListener('abort', onAbort);
+              }
               const err = new Error(`Upload timed out connecting to ${candidateBase}`);
               err.isNetworkError = true;
+              reject(err);
+            };
+
+            xhr.onabort = () => {
+              const err = new Error('Upload cancelled');
+              err.name = 'AbortError';
+              err.isCallerAborted = true;
               reject(err);
             };
 
@@ -509,6 +737,18 @@ async function uploadFile(endpoint, file, fieldName = 'file') {
 
       return data;
     } catch (err) {
+      if (err?.status === 401 && retryOnAuth) {
+        const refreshed = await refreshAccessToken();
+        if (refreshed) {
+          return await uploadFile(endpoint, file, fieldName, {
+            ...options,
+            retryOnAuth: false,
+          });
+        }
+      }
+      if (err?.isCallerAborted || externalSignal?.aborted) {
+        throw err;
+      }
       lastError = err;
       const isNetworkUnreachable =
         err.isNetworkError ||
@@ -553,6 +793,9 @@ export const api = {
       if (data.access_token) {
         await storage.saveToken(data.access_token);
       }
+      if (data.refresh_token) {
+        await storage.saveRefreshToken(data.refresh_token);
+      }
       const user = await api.auth.getProfile();
       return { user, token: data.access_token };
     },
@@ -590,6 +833,9 @@ export const api = {
 
       if (res?.access_token) {
         await storage.saveToken(res.access_token);
+        if (res.refresh_token) {
+          await storage.saveRefreshToken(res.refresh_token);
+        }
         const profile = await api.auth.getProfile();
         return { user: profile, token: res.access_token };
       }
@@ -648,7 +894,7 @@ export const api = {
           await request('/auth/logout', { method: 'POST' });
         } catch (_) { }
       }
-      await storage.removeToken();
+      await storage.clearAuthTokens();
       return true;
     },
 
@@ -680,10 +926,14 @@ export const api = {
       }
       const payload = {};
       if (updates.name !== undefined || updates.full_name !== undefined) {
-        payload.full_name = updates.name || updates.full_name;
+        payload.full_name = updates.full_name !== undefined ? updates.full_name : updates.name;
       }
       if (updates.email !== undefined) payload.email = updates.email;
       if (updates.avatar_url !== undefined) payload.avatar_url = updates.avatar_url;
+      if (updates.bio !== undefined) payload.bio = updates.bio;
+      if (updates.institution !== undefined) payload.institution = updates.institution;
+      if (updates.study_field !== undefined) payload.study_field = updates.study_field;
+      if (updates.academic_level !== undefined) payload.academic_level = updates.academic_level;
 
       const res = await request('/users/me', {
         method: 'PATCH',
@@ -691,21 +941,28 @@ export const api = {
       });
       return {
         ...res,
-        name: res.full_name || updates.name,
+        name: res.full_name || updates.full_name || updates.name,
       };
     },
 
-    async uploadAvatar(file) {
-      return await uploadFile('/users/avatar', file, 'file');
+    async uploadAvatar(file, options = {}) {
+      return await uploadFile('/users/me/profile-picture', file, 'file', options);
+    },
+
+    async removeAvatar() {
+      return await request('/users/avatar', {
+        method: 'DELETE',
+      });
     },
 
     async changePassword(currentPassword, newPassword) {
+      const body = { new_password: newPassword };
+      if (currentPassword) {
+        body.current_password = currentPassword;
+      }
       return await request('/users/change-password', {
         method: 'POST',
-        body: JSON.stringify({
-          current_password: currentPassword,
-          new_password: newPassword,
-        }),
+        body: JSON.stringify(body),
       });
     },
 
@@ -722,6 +979,8 @@ export const api = {
           doc_processing_notifications: true,
           theme: 'system',
           language: 'en',
+          daily_goal_hours: 2,
+          study_reminder_time: '18:00',
         };
       }
     },
@@ -736,34 +995,53 @@ export const api = {
 
   // Documents
   documents: {
-    async getAll() {
+    _mapRecord(d) {
+      const rawStatus = (d.processing_status || '').toLowerCase();
+      const status =
+        rawStatus === 'completed'
+          ? 'Completed'
+          : rawStatus === 'failed'
+            ? 'Failed'
+            : 'Processing';
+      return {
+        id: d.id,
+        title: formatDocumentTitle(d.filename),
+        filename: d.filename,
+        subject: 'General Study',
+        pages: d.page_count || 1,
+        size: formatFileSize(d.file_size),
+        fileSizeBytes: d.file_size || 0,
+        uploadedAt: d.created_at ? new Date(d.created_at).toLocaleDateString() : 'Just now',
+        createdAtRaw: d.created_at || null,
+        status,
+        processingError: d.processing_error || null,
+        extractedChunksCount: d.extracted_chunks_count || 0,
+        summary:
+          status === 'Completed'
+            ? 'Ready for AI summaries, flashcards, quizzes, and Q&A.'
+            : status === 'Failed'
+              ? d.processing_error || 'Processing failed. Retry to extract PDF text.'
+              : 'Extracting text and indexing document chunks...',
+        keyConcepts: [],
+        revisionNotes: [],
+        chunks: [],
+      };
+    },
+
+    async getAll(params = {}) {
       if (USE_MOCK_DATA) {
         return MOCK_DOCUMENTS;
       }
-      try {
-        const docs = await request('/documents');
-        return docs.map((d) => ({
-          id: d.id,
-          title: d.filename,
-          subject: 'General Study',
-          pages: d.page_count || 1,
-          size: `${(d.file_size / (1024 * 1024)).toFixed(1)} MB`,
-          uploadedAt: new Date(d.created_at).toLocaleDateString(),
-          status:
-            d.processing_status === 'completed'
-              ? 'Completed'
-              : d.processing_status === 'processing'
-                ? 'Processing'
-                : 'Failed',
-          summary: 'Extracted semantic notes available for AI study.',
-          keyConcepts: ['Core Formulations', 'Practical Exercises'],
-          revisionNotes: ['Review definitions on page 1.'],
-          chunks: [],
-        }));
-      } catch (err) {
-        console.warn('Backend offline, loading cached study materials.');
-        return MOCK_DOCUMENTS;
+      const queryParts = [];
+      if (params.search?.trim()) queryParts.push(`search=${encodeURIComponent(params.search.trim())}`);
+      if (params.status && params.status !== 'All') {
+        queryParts.push(`status=${encodeURIComponent(params.status.toLowerCase())}`);
       }
+      if (params.sort) queryParts.push(`sort=${encodeURIComponent(params.sort)}`);
+      const qs = queryParts.length > 0 ? `?${queryParts.join('&')}` : '';
+
+      const docs = await request(`/documents${qs}`);
+      return (docs || []).map((d) => api.documents._mapRecord(d));
     },
 
     async getById(id) {
@@ -771,31 +1049,86 @@ export const api = {
         const doc = MOCK_DOCUMENTS.find((d) => d.id === id);
         return doc || MOCK_DOCUMENTS[0];
       }
-      try {
-        const d = await request(`/documents/${id}`);
-        return {
-          id: d.id,
-          title: d.filename,
-          subject: 'General Study',
-          pages: d.page_count || 1,
-          size: `${(d.file_size / (1024 * 1024)).toFixed(1)} MB`,
-          uploadedAt: new Date(d.created_at).toLocaleDateString(),
-          status:
-            d.processing_status === 'completed'
-              ? 'Completed'
-              : d.processing_status === 'processing'
-                ? 'Processing'
-                : 'Failed',
-          extractedChunksCount: d.extracted_chunks_count || 0,
-          summary: 'Extracted semantic notes available for AI study.',
-          keyConcepts: ['Core Formulations', 'Practical Exercises'],
-          revisionNotes: ['Review definitions on page 1.'],
-          chunks: [],
-        };
-      } catch (err) {
-        const doc = MOCK_DOCUMENTS.find((d) => d.id === id);
-        return doc || MOCK_DOCUMENTS[0];
+      const d = await request(`/documents/${id}`);
+      return api.documents._mapRecord(d);
+    },
+
+    async rename(id, filename) {
+      if (USE_MOCK_DATA) {
+        return { id, title: filename };
       }
+      const d = await request(`/documents/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ filename }),
+      });
+      return api.documents._mapRecord(d);
+    },
+
+    async retry(id) {
+      if (USE_MOCK_DATA) {
+        return { id, status: 'Completed' };
+      }
+      const d = await request(`/documents/${id}/retry`, {
+        method: 'POST',
+      });
+      return api.documents._mapRecord(d);
+    },
+
+    async fetchFileBlob(id) {
+      let token = await storage.getToken();
+      const candidates = getServerCandidates();
+      for (const candidateBase of candidates) {
+        try {
+          const url = `${candidateBase}/documents/${id}/file`;
+          let res = await fetch(url, {
+            method: 'GET',
+            headers: {
+              'bypass-tunnel-reminder': 'true',
+              'Bypass-Tunnel-Reminder': 'true',
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+          });
+          if (res.status === 401) {
+            const refreshed = await refreshAccessToken();
+            if (refreshed) {
+              token = refreshed;
+              res = await fetch(url, {
+                method: 'GET',
+                headers: {
+                  'bypass-tunnel-reminder': 'true',
+                  'Bypass-Tunnel-Reminder': 'true',
+                  Authorization: `Bearer ${token}`,
+                },
+              });
+            }
+          }
+          if (res.status >= 502 && res.status <= 504) continue;
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            throw new Error(errData.detail || `Unable to open PDF (${res.status}).`);
+          }
+          const blob = await res.blob();
+          return { blob, url, token };
+        } catch (err) {
+          if (err.message && !err.message.includes('fetch')) {
+            throw err;
+          }
+        }
+      }
+      throw new Error('Could not load PDF file from backend.');
+    },
+
+    async getFileRequestInfo(id) {
+      const token = await storage.getToken();
+      const base = getBackendBaseUrl();
+      return {
+        url: `${base}/documents/${id}/file`,
+        headers: {
+          'bypass-tunnel-reminder': 'true',
+          'Bypass-Tunnel-Reminder': 'true',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      };
     },
 
     async delete(id) {
@@ -820,7 +1153,7 @@ export const api = {
       }
     },
 
-    async upload(file) {
+    async upload(file, options = {}) {
       if (USE_MOCK_DATA) {
         await new Promise((r) => setTimeout(r, 800));
         return {
@@ -839,26 +1172,8 @@ export const api = {
         };
       }
 
-      try {
-        const d = await uploadFile('/documents/upload', file, 'file');
-        return {
-          id: d.id,
-          title: d.filename,
-          subject: 'General Study',
-          pages: d.page_count || 1,
-          size: `${(d.file_size / (1024 * 1024)).toFixed(1)} MB`,
-          uploadedAt: 'Just now',
-          status: d.processing_status === 'completed' ? 'Completed' : 'Processing',
-          extractedChunksCount: d.extracted_chunks_count || 0,
-          summary: 'Successfully processed and indexed document with AI.',
-          keyConcepts: ['Key Concepts Extracted'],
-          revisionNotes: ['Review key definitions before tests.'],
-          chunks: [],
-        };
-      } catch (uploadErr) {
-        console.warn('[API] Upload error:', uploadErr.message);
-        throw uploadErr;
-      }
+      const d = await uploadFile('/documents/upload', file, 'file', options);
+      return api.documents._mapRecord(d);
     },
   },
 
@@ -906,7 +1221,7 @@ export const api = {
         }),
         sources: (res.citations || []).map((c) => ({
           documentId: c.document_id,
-          docTitle: c.document_title,
+          docTitle: formatDocumentTitle(c.document_title),
           page: c.page_number,
           chunkId: c.chunk_index,
           snippet: c.text_snippet || '',
@@ -914,46 +1229,62 @@ export const api = {
       };
     },
 
-    async generateSummary(docId, depth = 'Medium') {
+    async generateSummary(docId, depth = 'Medium', options = {}) {
       if (USE_MOCK_DATA) {
         await new Promise((r) => setTimeout(r, 600));
         const doc = MOCK_DOCUMENTS.find((d) => d.id === docId) || MOCK_DOCUMENTS[0];
         return {
+          summaryType: depth.toLowerCase(),
           summary: `[${depth.toUpperCase()} SUMMARY]\n\n${doc.summary}`,
           keyConcepts: doc.keyConcepts,
           revisionNotes: doc.revisionNotes,
+          cached: false,
         };
       }
 
       const data = await request(`/documents/${docId}/summaries`, {
         method: 'POST',
-        body: JSON.stringify({ summary_type: depth.toLowerCase() }),
+        signal: options.signal,
+        body: JSON.stringify({
+          summary_type: depth.toLowerCase(),
+          force_refresh: Boolean(options.forceRefresh),
+        }),
       });
       return {
         id: data.id,
+        summaryType: data.summary_type || depth.toLowerCase(),
         summary: data.content,
         keyConcepts: data.key_concepts || [],
         revisionNotes: data.revision_notes || [],
+        cached: Boolean(data.cached),
+        generationMs: data.generation_ms ?? null,
+        createdAt: data.created_at,
       };
     },
 
-    async getSummaries(docId) {
+    async getSummaries(docId, options = {}) {
       if (USE_MOCK_DATA) return [];
-      const summaries = await request(`/documents/${docId}/summaries`);
+      const summaries = await request(`/documents/${docId}/summaries`, {
+        signal: options.signal,
+      });
       return (summaries || []).map((s) => ({
         id: s.id,
+        summaryType: (s.summary_type || 'medium').toLowerCase(),
         summary: s.content,
         keyConcepts: s.key_concepts || [],
         revisionNotes: s.revision_notes || [],
+        cached: Boolean(s.cached ?? true),
+        createdAt: s.created_at,
       }));
     },
 
-    async getQuiz(docId = null, topic = null, numQuestions = 5, difficulty = 'medium') {
+    async getQuiz(docId = null, topic = null, numQuestions = 5, difficulty = 'medium', options = {}) {
       if (USE_MOCK_DATA) {
         return MOCK_QUIZ;
       }
       const data = await request('/quizzes/generate', {
         method: 'POST',
+        signal: options.signal,
         body: JSON.stringify({
           document_id: docId || undefined,
           topic: topic || undefined,
@@ -963,7 +1294,8 @@ export const api = {
       });
       return {
         id: data.id,
-        title: data.title,
+        documentId: data.document_id || docId || null,
+        title: formatDocumentTitle(data.title),
         difficulty: data.difficulty,
         questions: (data.questions || []).map((q) => ({
           id: q.id,
@@ -1224,9 +1556,10 @@ export const api = {
             }),
             sources: (m.citations || []).map((c) => ({
               documentId: c.document_id,
-              docTitle: c.document_title,
+              docTitle: formatDocumentTitle(c.document_title),
               page: c.page_number,
               chunkId: c.chunk_index,
+              snippet: c.text_snippet || '',
             })),
           })),
         };

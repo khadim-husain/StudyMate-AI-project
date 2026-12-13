@@ -13,19 +13,58 @@ export const GOOGLE_AUTH_CONFIG = {
   webClientId: webId || PLACEHOLDER_CLIENT_ID,
   androidClientId: androidId || PLACEHOLDER_CLIENT_ID,
   iosClientId: iosId || PLACEHOLDER_CLIENT_ID,
+  scopes: ['openid', 'profile', 'email'],
+  selectAccount: true,
 };
 
-export const hasRealGoogleClientId = () => {
-  const currentPlatformId = Platform.select({
+const isConfiguredClientId = (id) =>
+  Boolean(
+    id &&
+      !id.includes('placeholder') &&
+      !id.startsWith('your_') &&
+      id.includes('.apps.googleusercontent.com')
+  );
+
+export const getPlatformGoogleClientId = () =>
+  Platform.select({
     web: webId,
     android: androidId,
     ios: iosId,
     default: webId,
-  });
-  return Boolean(
-    currentPlatformId &&
-    currentPlatformId.length > 0 &&
-    !currentPlatformId.includes('placeholder')
-  );
+  }) || '';
+
+export const hasRealGoogleClientId = () => {
+  if (Platform.OS === 'web') {
+    return isConfiguredClientId(webId);
+  }
+  if (Platform.OS === 'android') {
+    return isConfiguredClientId(androidId);
+  }
+  if (Platform.OS === 'ios') {
+    return isConfiguredClientId(iosId);
+  }
+  return isConfiguredClientId(getPlatformGoogleClientId());
 };
 
+export const extractGoogleIdToken = (authResponse) =>
+  authResponse?.params?.id_token ||
+  authResponse?.authentication?.idToken ||
+  null;
+
+export const isGooglePkceExchangePending = (authResponse) =>
+  Boolean(
+    authResponse?.type === 'success' &&
+      authResponse?.params?.code &&
+      !authResponse?.authentication &&
+      !extractGoogleIdToken(authResponse)
+  );
+
+export const getMissingGoogleConfigMessage = () => {
+  if (Platform.OS === 'web') {
+    return 'Google Sign-In requires a configured Web OAuth Client ID (EXPO_PUBLIC_GOOGLE_CLIENT_ID_WEB) in mobile/.env and GOOGLE_CLIENT_ID_WEB on the backend.';
+  }
+  if (Platform.OS === 'android') {
+    return 'Google Sign-In requires an Android OAuth Client ID (EXPO_PUBLIC_GOOGLE_CLIENT_ID_ANDROID for package com.studymate.ai) in mobile/.env and matching GOOGLE_CLIENT_ID_* values on the backend.';
+  }
+  return 'Google Sign-In requires valid Google OAuth Client IDs in your environment configuration.';
+};

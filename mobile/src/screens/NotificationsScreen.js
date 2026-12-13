@@ -7,11 +7,13 @@ import {
   ScrollView,
   TouchableOpacity,
   Switch,
-  Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SIZES, SHADOWS } from '../constants/theme';
+import { ROUTES } from '../constants/routes';
 import { useApp } from '../context/AppContext';
+
+const REMINDER_TIMES = ['08:00', '12:00', '16:00', '18:00', '20:00', '21:30'];
 
 export const NotificationsScreen = ({ navigation }) => {
   const { userPreferences, updateUserPreferences, themeColors, isDark, t } = useApp();
@@ -24,10 +26,10 @@ export const NotificationsScreen = ({ navigation }) => {
     quiz_reminders: true,
     daily_study_goals: true,
     doc_processing_notifications: true,
+    study_reminder_time: '18:00',
   });
 
-  const [isSaving, setIsSaving] = useState(false);
-  const [successFeedback, setSuccessFeedback] = useState(false);
+  const [feedback, setFeedback] = useState({ type: '', text: '' });
 
   useEffect(() => {
     if (userPreferences) {
@@ -38,22 +40,31 @@ export const NotificationsScreen = ({ navigation }) => {
         quiz_reminders: userPreferences.quiz_reminders ?? true,
         daily_study_goals: userPreferences.daily_study_goals ?? true,
         doc_processing_notifications: userPreferences.doc_processing_notifications ?? true,
+        study_reminder_time: userPreferences.study_reminder_time || '18:00',
       });
     }
   }, [userPreferences]);
 
-  const handleToggle = async (key) => {
-    const updated = {
-      ...prefs,
-      [key]: !prefs[key],
-    };
+  const savePartialPreference = async (patch) => {
+    const previous = { ...prefs };
+    setPrefs((prev) => ({ ...prev, ...patch }));
+    setFeedback({ type: '', text: '' });
 
-    setPrefs(updated);
-    setIsSaving(true);
-    await updateUserPreferences({ [key]: updated[key] });
-    setIsSaving(false);
-    setSuccessFeedback(true);
-    setTimeout(() => setSuccessFeedback(false), 2000);
+    const res = await updateUserPreferences(patch);
+    if (res?.success) {
+      setFeedback({ type: 'success', text: 'Preferences saved to your account' });
+      setTimeout(() => setFeedback({ type: '', text: '' }), 2200);
+    } else {
+      setPrefs(previous);
+      setFeedback({
+        type: 'error',
+        text: res?.error || 'Could not save notification setting. Reverted.',
+      });
+    }
+  };
+
+  const handleToggle = (key) => {
+    savePartialPreference({ [key]: !prefs[key] });
   };
 
   const notificationItems = [
@@ -118,13 +129,20 @@ export const NotificationsScreen = ({ navigation }) => {
       </View>
 
       <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
-        {/* Save confirmation pill */}
-        {successFeedback && (
-          <View style={styles.savedBanner}>
-            <Ionicons name="checkmark-circle" size={16} color="#059669" style={{ marginRight: 6 }} />
-            <Text style={styles.savedText}>Preferences saved to your account</Text>
+        {/* Save / Error Banner */}
+        {feedback.text ? (
+          <View style={feedback.type === 'error' ? styles.errorBanner : styles.savedBanner}>
+            <Ionicons
+              name={feedback.type === 'error' ? 'alert-circle' : 'checkmark-circle'}
+              size={16}
+              color={feedback.type === 'error' ? '#DC2626' : '#059669'}
+              style={{ marginRight: 6 }}
+            />
+            <Text style={feedback.type === 'error' ? styles.errorText : styles.savedText}>
+              {feedback.text}
+            </Text>
           </View>
-        )}
+        ) : null}
 
         {/* Master Switch Card */}
         <View style={[styles.masterCard, SHADOWS.subtle]}>
@@ -133,7 +151,9 @@ export const NotificationsScreen = ({ navigation }) => {
               <Ionicons name="notifications" size={24} color={COLORS.primary} />
             </View>
             <View style={styles.masterTextCol}>
-              <Text style={styles.masterTitle}>{t('enableNotifications') || 'Allow Notifications'}</Text>
+              <Text style={styles.masterTitle}>
+                {t('enableAllNotifications') || 'Allow Notifications'}
+              </Text>
               <Text style={styles.masterSubtitle}>
                 Master switch to enable or pause all learning alerts.
               </Text>
@@ -148,8 +168,40 @@ export const NotificationsScreen = ({ navigation }) => {
           />
         </View>
 
+        {/* Reminder Time Schedule */}
+        <Text style={styles.sectionHeader}>{t('reminderTime') || 'Daily Reminder Time'}</Text>
+        <View style={[styles.timeCard, SHADOWS.subtle, !prefs.notifications_enabled && styles.rowDisabled]}>
+          <Text style={styles.timeHint}>
+            Choose when you want your daily revision nudge delivered:
+          </Text>
+          <View style={styles.timeChipsRow}>
+            {REMINDER_TIMES.map((timeVal) => {
+              const selected = prefs.study_reminder_time === timeVal;
+              return (
+                <TouchableOpacity
+                  key={timeVal}
+                  style={[styles.timeChip, selected && styles.timeChipActive]}
+                  disabled={!prefs.notifications_enabled}
+                  onPress={() => savePartialPreference({ study_reminder_time: timeVal })}
+                  activeOpacity={0.75}
+                >
+                  <Ionicons
+                    name="time-outline"
+                    size={14}
+                    color={selected ? COLORS.primary : themeColors.textSecondary}
+                    style={{ marginRight: 5 }}
+                  />
+                  <Text style={[styles.timeChipText, selected && styles.timeChipTextActive]}>
+                    {timeVal}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+
         {/* Category Toggles */}
-        <Text style={styles.sectionHeader}>{t('notificationCategories') || 'Alert Preferences'}</Text>
+        <Text style={styles.sectionHeader}>Alert Preferences</Text>
 
         <View style={[styles.listCard, SHADOWS.subtle]}>
           {notificationItems.map((item, index) => {
@@ -158,7 +210,12 @@ export const NotificationsScreen = ({ navigation }) => {
             return (
               <React.Fragment key={item.key}>
                 <View style={[styles.toggleRow, isRowDisabled && styles.rowDisabled]}>
-                  <View style={[styles.itemIconCircle, { backgroundColor: isDark ? '#1E1B4B' : `${item.color}15` }]}>
+                  <View
+                    style={[
+                      styles.itemIconCircle,
+                      { backgroundColor: isDark ? '#1E1B4B' : `${item.color}15` },
+                    ]}
+                  >
                     <Ionicons name={item.icon} size={20} color={item.color} />
                   </View>
 
@@ -228,6 +285,22 @@ const getStyles = (colors, isDark) =>
       color: isDark ? '#6EE7B7' : '#059669',
       fontWeight: '700',
     },
+    errorBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: isDark ? '#450A0A' : '#FEF2F2',
+      borderColor: isDark ? '#991B1B' : '#FCA5A5',
+      borderWidth: 1,
+      borderRadius: SIZES.radiusMd,
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+      marginBottom: 16,
+    },
+    errorText: {
+      fontSize: 13,
+      color: isDark ? '#FCA5A5' : '#DC2626',
+      fontWeight: '700',
+    },
     masterCard: {
       backgroundColor: colors.surface,
       borderRadius: SIZES.radiusLg,
@@ -235,7 +308,7 @@ const getStyles = (colors, isDark) =>
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
-      marginBottom: 24,
+      marginBottom: 22,
       borderWidth: isDark ? 1 : 0,
       borderColor: colors.border,
     },
@@ -269,13 +342,53 @@ const getStyles = (colors, isDark) =>
       lineHeight: 16,
     },
     sectionHeader: {
-      fontSize: 14,
+      fontSize: 13,
       fontWeight: '800',
       color: colors.textSecondary,
       textTransform: 'uppercase',
       letterSpacing: 0.5,
-      marginBottom: 12,
+      marginBottom: 10,
       marginLeft: 4,
+    },
+    timeCard: {
+      backgroundColor: colors.surface,
+      borderRadius: SIZES.radiusLg,
+      padding: 16,
+      marginBottom: 22,
+      borderWidth: isDark ? 1 : 0,
+      borderColor: colors.border,
+    },
+    timeHint: {
+      fontSize: 12,
+      color: colors.textSecondary,
+      marginBottom: 12,
+    },
+    timeChipsRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    timeChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingVertical: 8,
+      paddingHorizontal: 12,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: isDark ? '#0F172A' : '#F8FAFC',
+    },
+    timeChipActive: {
+      borderColor: COLORS.primary,
+      backgroundColor: isDark ? '#2E1065' : '#EDE9FE',
+    },
+    timeChipText: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: colors.textSecondary,
+    },
+    timeChipTextActive: {
+      color: isDark ? '#A5B4FC' : COLORS.primary,
     },
     listCard: {
       backgroundColor: colors.surface,

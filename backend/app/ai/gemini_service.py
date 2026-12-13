@@ -19,25 +19,74 @@ class GeminiService:
             except Exception as e:
                 logger.warning(f"Failed to initialize Google Gen AI Client: {e}")
 
-    def _generate(self, prompt: str, system_instruction: Optional[str] = None) -> Optional[str]:
-        """Call Gemini model to generate content. Returns None if client is unavailable or call fails."""
+    def _generate(
+        self,
+        prompt: str,
+        system_instruction: Optional[str] = None,
+        json_mode: bool = False,
+        max_output_tokens: Optional[int] = None,
+        temperature: float = 0.3,
+        disable_thinking: bool = False,
+    ) -> Optional[str]:
+        """Call Gemini model with tuned generation settings. Returns None if unavailable or failed."""
         if not self._client:
             return None
 
-        try:
-            config = {}
-            if system_instruction:
-                config["system_instruction"] = system_instruction
+        config: Dict[str, Any] = {}
+        if system_instruction:
+            config["system_instruction"] = system_instruction
+        if temperature is not None:
+            config["temperature"] = temperature
+        if max_output_tokens is not None:
+            config["max_output_tokens"] = max_output_tokens
+        if json_mode:
+            config["response_mime_type"] = "application/json"
+        if disable_thinking:
+            config["thinking_config"] = {"thinking_budget": 0}
 
+        try:
             response = self._client.models.generate_content(
                 model=self.model_name,
                 contents=prompt,
-                config=config if config else None
+                config=config if config else None,
             )
             return response.text or ""
         except Exception as e:
+            err_msg = str(e)
+            if disable_thinking and ("thinking" in err_msg.lower() or "invalid_argument" in err_msg.lower()):
+                config.pop("thinking_config", None)
+                try:
+                    response = self._client.models.generate_content(
+                        model=self.model_name,
+                        contents=prompt,
+                        config=config if config else None,
+                    )
+                    return response.text or ""
+                except Exception as retry_err:
+                    logger.warning(f"Gemini API generation retry error: {retry_err}. Falling back to semantic extraction.")
+                    return None
             logger.warning(f"Gemini API generation error: {e}. Falling back to semantic extraction.")
             return None
+
+    @staticmethod
+    def _parse_json_response(raw_response: str) -> Any:
+        """Strip optional markdown code fences and parse JSON cleanly."""
+        cleaned = (raw_response or "").strip()
+        if cleaned.startswith("```json"):
+            cleaned = cleaned[7:]
+        elif cleaned.startswith("```"):
+            cleaned = cleaned[3:]
+        if cleaned.endswith("```"):
+            cleaned = cleaned[:-3]
+        cleaned = cleaned.strip()
+        try:
+            return json.loads(cleaned)
+        except json.JSONDecodeError:
+            # Attempt extracting first balanced JSON object or array if stray prose exists
+            obj_match = re.search(r"(\{[\s\S]*\}|\[[\s\S]*\])", cleaned)
+            if obj_match:
+                return json.loads(obj_match.group(1))
+            raise
 
     def answer_with_rag(self, question: str, retrieved_chunks: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Generate document-grounded response with verified citations."""
@@ -123,71 +172,122 @@ class GeminiService:
         }
 
     def generate_summary(self, doc_title: str, text_content: str, summary_type: str = "medium") -> Dict[str, Any]:
-        """Generate executive summary, key concepts, and revision notes."""
+        """Generate structured executive summary, key concepts, and revision notes optimized by length."""
+        s_type = (summary_type or "medium").lower()
+        profiles = {
+            "short": {
+                "max_chars": 5000,
+                "max_tokens": 700,
+                "guidance": (
+                    "Create a crisp, high-yield SHORT study brief:\n"
+                    "- `## Overview`: 1 concise paragraph covering the core purpose.\n"
+                    "- `### Key Takeaways`: 3 to 5 concise bullet points with **bold** key terms.\n"
+                    "- Keep key_concepts to 3-4 short items and revision_notes to 2-3 punchy exam tips."
+                ),
+            },
+            "medium": {
+                "max_chars": 8500,
+                "max_tokens": 1150,
+                "guidance": (
+                    "Create a well-structured MEDIUM study summary:\n"
+                    "- `## Overview`: Clear introductory synthesis.\n"
+                    "- 2 to 3 `###` topic subheadings using bullet points and **bold** definitions.\n"
+                    "- End with a concise `### Key Takeaways` list.\n"
+                    "- Include 4-5 key_concepts and 3-4 practical revision_notes."
+                ),
+            },
+            "detailed": {
+                "max_chars": 13500,
+                "max_tokens": 2000,
+                "guidance": (
+                    "Create a comprehensive DETAILED study guide:\n"
+                    "- `## Overview`: Thorough executive introduction.\n"
+                    "- Multiple clear `###` topic sections with bulleted concepts, **bold** terminology, formulas/rules, and numbered steps where relevant.\n"
+                    "- Conclude with `### Core Takeaways & Exam Focus`.\n"
+                    "- Include 5-6 key_concepts and 4-5 thorough revision_notes."
+                ),
+            },
+        }
+        profile = profiles.get(s_type, profiles["medium"])
+        excerpt = (text_content or "")[:profile["max_chars"]]
+
         if self._client:
             prompt = (
-                f"Document Title: {doc_title}\n\n"
-                f"Content Sample:\n{text_content[:12000]}\n\n"
-                f"Task: Generate a {summary_type.upper()} study summary.\n"
-                "Respond in JSON format with exact keys:\n"
+                f"Document: {doc_title}\n"
+                f"Mode: {s_type.upper()}\n\n"
+                f"Source Text:\n{excerpt}\n\n"
+                f"{profile['guidance']}\n\n"
+                "Return ONLY valid JSON with exact keys:\n"
                 "{\n"
-                '  "summary": "Clear, structured markdown summary with headings",\n'
-                '  "key_concepts": ["Concept 1", "Concept 2", "Concept 3", "Concept 4"],\n'
-                '  "revision_notes": ["Exam note 1", "Formula/rule 2", "Common trap 3"]\n'
+                '  "summary": "Markdown-formatted study summary",\n'
+                '  "key_concepts": ["Concept 1", "Concept 2"],\n'
+                '  "revision_notes": ["Takeaway 1", "Takeaway 2"]\n'
                 "}"
             )
-            system_instruction = "You are an academic summarization engine. Always return valid JSON."
-            raw_response = self._generate(prompt, system_instruction=system_instruction)
+            system_instruction = (
+                "You are an academic study summarization engine. Ground every point in the provided document text. "
+                "Output valid JSON only with clean Markdown inside the summary field."
+            )
+            raw_response = self._generate(
+                prompt,
+                system_instruction=system_instruction,
+                json_mode=True,
+                max_output_tokens=profile["max_tokens"],
+                temperature=0.25,
+                disable_thinking=True,
+            )
 
             if raw_response:
                 try:
-                    cleaned = raw_response.strip()
-                    if cleaned.startswith("```json"):
-                        cleaned = cleaned[7:]
-                    if cleaned.startswith("```"):
-                        cleaned = cleaned[3:]
-                    if cleaned.endswith("```"):
-                        cleaned = cleaned[:-3]
-                    data = json.loads(cleaned.strip())
+                    data = self._parse_json_response(raw_response)
                     return {
-                        "summary": data.get("summary", ""),
-                        "key_concepts": data.get("key_concepts", []),
-                        "revision_notes": data.get("revision_notes", [])
+                        "summary": data.get("summary", "") or "",
+                        "key_concepts": data.get("key_concepts", []) or [],
+                        "revision_notes": data.get("revision_notes", []) or [],
                     }
                 except Exception as e:
                     logger.warning(f"Error parsing Gemini summary JSON: {e}")
 
-        # Semantic Extraction Fallback from text content
+        # Semantic Extraction Fallback from actual extracted document text
         paragraphs = [p.strip() for p in text_content.split("\n\n") if len(p.strip()) > 30]
         sentences = [s.strip() for s in re.split(r'[.!?]+', text_content) if len(s.strip()) > 20]
 
-        summary_body = (
-            f"## Study Overview: {doc_title}\n\n"
-            + ("\n\n".join(paragraphs[:3]) if paragraphs else "Core principles and lecture notes extracted from course materials.")
-        )
-        if len(paragraphs) > 3:
-            summary_body += f"\n\n### Theoretical Foundations\n{paragraphs[3]}"
+        para_limit = 2 if s_type == "short" else (4 if s_type == "medium" else 6)
+        bullet_limit = 3 if s_type == "short" else (5 if s_type == "medium" else 7)
+
+        summary_sections = [f"## Study Overview: {doc_title}"]
+        if paragraphs:
+            summary_sections.append(paragraphs[0])
+            if len(paragraphs) > 1 and para_limit > 1:
+                summary_sections.append("### Key Sections\n" + "\n".join(f"- {p}" for p in paragraphs[1:para_limit]))
+        else:
+            summary_sections.append(f"Extracted study overview from **{doc_title}**.")
+
+        if sentences:
+            highlights = [f"- {s}." for s in sentences[:bullet_limit]]
+            summary_sections.append("### Important Points\n" + "\n".join(highlights))
+
+        summary_body = "\n\n".join(summary_sections)
 
         concepts = []
-        for s in sentences[:6]:
+        for s in sentences[:8]:
             words = s.split()
             if len(words) >= 4:
-                concept = " ".join(words[:4]).strip(",.-")
+                concept = " ".join(words[:4]).strip(",.-:;()[]")
                 if concept and concept not in concepts:
                     concepts.append(concept.capitalize())
         if not concepts:
-            concepts = ["Core Foundations", "Mathematical Frameworks", "Algorithm Execution", "Experimental Results"]
+            concepts = ["Core Concepts", "Key Definitions", "Primary Takeaways"]
 
         revision = [
-            f"Review key definitions in {doc_title} before exams.",
-            "Understand the underlying trade-offs and complexity guarantees.",
-            "Practice worked numerical examples from lecture slides."
-        ]
+            f"{s}." if not s.endswith(".") else s
+            for s in sentences[:3]
+        ] or [f"Review primary definitions and examples in {doc_title}."]
 
         return {
             "summary": summary_body,
-            "key_concepts": concepts[:4],
-            "revision_notes": revision
+            "key_concepts": concepts[: (4 if s_type == "short" else 5)],
+            "revision_notes": revision,
         }
 
     def generate_quiz(self, topic: str, text_content: str, num_questions: int = 5, difficulty: str = "medium") -> List[Dict[str, Any]]:
@@ -210,18 +310,18 @@ class GeminiService:
                 "Note: correct_answer must be an integer index from 0 to 3."
             )
             system_instruction = "You are a university professor creating rigorous multiple-choice exam questions. Return valid JSON only."
-            raw_response = self._generate(prompt, system_instruction=system_instruction)
+            raw_response = self._generate(
+                prompt,
+                system_instruction=system_instruction,
+                json_mode=True,
+                max_output_tokens=1600,
+                temperature=0.35,
+                disable_thinking=True,
+            )
 
             if raw_response:
                 try:
-                    cleaned = raw_response.strip()
-                    if cleaned.startswith("```json"):
-                        cleaned = cleaned[7:]
-                    if cleaned.startswith("```"):
-                        cleaned = cleaned[3:]
-                    if cleaned.endswith("```"):
-                        cleaned = cleaned[:-3]
-                    questions = json.loads(cleaned.strip())
+                    questions = self._parse_json_response(raw_response)
                     if isinstance(questions, list) and len(questions) > 0:
                         return questions[:num_questions]
                 except Exception as e:
@@ -291,18 +391,18 @@ class GeminiService:
                 "]"
             )
             system_instruction = "You are an expert tutor creating active recall flashcards. Return valid JSON only."
-            raw_response = self._generate(prompt, system_instruction=system_instruction)
+            raw_response = self._generate(
+                prompt,
+                system_instruction=system_instruction,
+                json_mode=True,
+                max_output_tokens=1200,
+                temperature=0.3,
+                disable_thinking=True,
+            )
 
             if raw_response:
                 try:
-                    cleaned = raw_response.strip()
-                    if cleaned.startswith("```json"):
-                        cleaned = cleaned[7:]
-                    if cleaned.startswith("```"):
-                        cleaned = cleaned[3:]
-                    if cleaned.endswith("```"):
-                        cleaned = cleaned[:-3]
-                    cards = json.loads(cleaned.strip())
+                    cards = self._parse_json_response(raw_response)
                     if isinstance(cards, list) and len(cards) > 0:
                         return cards[:num_cards]
                 except Exception as e:

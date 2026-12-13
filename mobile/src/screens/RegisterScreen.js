@@ -1,5 +1,5 @@
 import { SafeAreaView } from 'react-native-safe-area-context';
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useCallback, useState, useMemo } from 'react';
 import {
   View,
   Text,
@@ -10,19 +10,16 @@ import {
   Platform,
   ActivityIndicator,
 } from 'react-native';
-import * as WebBrowser from 'expo-web-browser';
-import * as Google from 'expo-auth-session/providers/google';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-
-WebBrowser.maybeCompleteAuthSession();
 import { COLORS, SIZES, SHADOWS } from '../constants/theme';
 import { ROUTES } from '../constants/routes';
-import { GOOGLE_AUTH_CONFIG, hasRealGoogleClientId } from '../constants/googleConfig';
 import { InputField } from '../components/InputField';
 import { PrimaryButton } from '../components/PrimaryButton';
 import { GoogleIcon } from '../components/GoogleIcon';
+import { ProfileAvatarPicker } from '../components/ProfileAvatarPicker';
 import { useApp, useTheme } from '../context/AppContext';
+import { useGoogleAuth } from '../utils/useGoogleAuth';
 import {
   getActiveServerUrl,
   testServerConnection,
@@ -43,29 +40,24 @@ export const RegisterScreen = ({ navigation }) => {
   const [agreeTerms, setAgreeTerms] = useState(true);
   const [errors, setErrors] = useState({});
   const [generalError, setGeneralError] = useState('');
-  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [avatarFile, setAvatarFile] = useState(null);
+  const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
+  const [avatarProgress, setAvatarProgress] = useState(0);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [serverStatus, setServerStatus] = useState('checking');
   const [activeUrl, setActiveUrl] = useState(getActiveServerUrl());
 
-  const [googleRequest, googleResponse, promptGoogleAsync] = Google.useIdTokenAuthRequest(GOOGLE_AUTH_CONFIG);
+  const handleAuthSuccess = useCallback(() => {
+    navigation.replace(ROUTES.MAIN_TABS);
+  }, [navigation]);
 
-  useEffect(() => {
-    if (googleResponse?.type === 'success' && googleResponse.params?.id_token) {
-      setIsGoogleLoading(true);
-      loginWithGoogle({ id_token: googleResponse.params.id_token })
-        .then((res) => {
-          if (res.success) {
-            navigation.replace(ROUTES.MAIN_TABS);
-          } else {
-            setGeneralError(res.error || 'Google Sign-Up failed on server.');
-          }
-        })
-        .catch((err) => {
-          setGeneralError(err.message || 'Google authentication failed.');
-        })
-        .finally(() => setIsGoogleLoading(false));
-    }
-  }, [googleResponse]);
+  const { isGoogleLoading, startGoogleAuth: handleGoogleSignUp } = useGoogleAuth({
+    loginWithGoogle,
+    isBusy: authLoading || isSubmitting,
+    onSuccess: handleAuthSuccess,
+    onError: setGeneralError,
+    errorLabel: 'Google Sign-Up',
+  });
 
   React.useEffect(() => {
     let isMounted = true;
@@ -192,101 +184,33 @@ export const RegisterScreen = ({ navigation }) => {
   };
 
   const handleRegister = async () => {
+    if (isSubmitting || authLoading) return;
     setGeneralError('');
     if (!validate()) return;
 
-    const res = await register(name, email, password);
-    if (res.success) {
-      navigation.replace(ROUTES.MAIN_TABS);
-    } else {
-      setGeneralError(res.error || 'Failed to create account.');
+    setIsSubmitting(true);
+    if (avatarFile) {
+      setIsUploadingAvatar(true);
+      setAvatarProgress(10);
     }
-  };
-
-  const handleGoogleSignUp = async () => {
-    setGeneralError('');
-    setIsGoogleLoading(true);
-
-    const isRealGoogleConfigured = hasRealGoogleClientId();
-
     try {
-      if (isRealGoogleConfigured && promptGoogleAsync) {
-        const result = await promptGoogleAsync();
-        if (result?.type === 'success' && result.params?.id_token) {
-          const res = await loginWithGoogle({ id_token: result.params.id_token });
-          if (res.success) {
-            navigation.replace(ROUTES.MAIN_TABS);
-            return;
-          } else {
-            setGeneralError(res.error || 'Google Sign-Up failed on server.');
-            return;
-          }
-        } else if (result?.type === 'dismiss' || result?.type === 'cancel') {
-          return;
+      const res = await register(name, email, password, avatarFile, {
+        onAvatarProgress: (pct) => setAvatarProgress(pct),
+      });
+      if (res.success) {
+        if (res.avatarError) {
+          Alert.alert(
+            'Account Created',
+            `Your account is ready, but the profile photo upload had an issue: ${res.avatarError}\nYou can update it later from Profile.`
+          );
         }
-      }
-
-      // If client IDs are not yet registered in Google Cloud Console or running in dev:
-      const confirmAction = () => {
-        setIsGoogleLoading(true);
-        const targetEmail = (email && email.includes('@')) ? email.trim() : 'student.google@university.edu';
-        const targetName = name.trim() || targetEmail.split('@')[0].replace(/[._]/g, ' ');
-        const formattedName =
-          targetName
-            .split(' ')
-            .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-            .join(' ') || 'Google Student';
-
-        loginWithGoogle({
-          email: targetEmail,
-          name: formattedName,
-          avatar_url: 'https://lh3.googleusercontent.com/a/default-user',
-        })
-          .then((res) => {
-            if (res.success) {
-              navigation.replace(ROUTES.MAIN_TABS);
-            } else {
-              setGeneralError(res.error || 'Google Sign-Up failed.');
-            }
-          })
-          .catch((err) => {
-            setGeneralError(err.message || 'Google authentication error.');
-          })
-          .finally(() => {
-            setIsGoogleLoading(false);
-          });
-      };
-
-      if (Platform.OS === 'web' && typeof window !== 'undefined') {
-        const proceed = window.confirm(
-          isRealGoogleConfigured
-            ? 'Google authorization was closed. Try again or check your Google Account.'
-            : 'Google Client ID is not yet configured in mobile/.env (EXPO_PUBLIC_GOOGLE_CLIENT_ID_WEB).\n\nClick OK to register using the development Google test profile, or Cancel to configure it.'
-        );
-        if (proceed && !isRealGoogleConfigured) {
-          confirmAction();
-        } else {
-          setIsGoogleLoading(false);
-        }
+        navigation.replace(ROUTES.MAIN_TABS);
       } else {
-        Alert.alert(
-          'Google Sign-Up 🌐',
-          isRealGoogleConfigured
-            ? 'Google authorization was closed. Try again or check your Google Account.'
-            : 'Google Client IDs are not yet configured in your mobile .env file (EXPO_PUBLIC_GOOGLE_CLIENT_ID_ANDROID).\n\nWould you like to register using the development Google test profile?',
-          [
-            { text: 'Cancel', style: 'cancel', onPress: () => setIsGoogleLoading(false) },
-            {
-              text: 'Sign Up as Google Student',
-              onPress: confirmAction,
-            },
-          ]
-        );
+        setGeneralError(res.error || 'Failed to create account.');
       }
-    } catch (err) {
-      console.warn('Google sign-up error:', err);
-      setGeneralError(err.message || 'Google authentication error.');
-      setIsGoogleLoading(false);
+    } finally {
+      setIsUploadingAvatar(false);
+      setIsSubmitting(false);
     }
   };
 
@@ -326,6 +250,16 @@ export const RegisterScreen = ({ navigation }) => {
             Join thousands of students mastering their courses faster
           </Text>
         </View>
+
+        {/* Optional Profile Picture Uploader */}
+        <ProfileAvatarPicker
+          selectedImage={avatarFile}
+          onSelectImage={(file) => setAvatarFile(file)}
+          onRemoveImage={() => setAvatarFile(null)}
+          onValidationError={(msg) => setGeneralError(msg)}
+          isUploading={isUploadingAvatar}
+          uploadProgress={avatarProgress}
+        />
 
         {/* Form */}
         <View style={styles.formSection}>
@@ -425,7 +359,7 @@ export const RegisterScreen = ({ navigation }) => {
           <PrimaryButton
             title="Create Account"
             onPress={handleRegister}
-            loading={authLoading}
+            loading={authLoading || isSubmitting}
             style={styles.registerBtn}
           />
 
@@ -440,7 +374,7 @@ export const RegisterScreen = ({ navigation }) => {
           <TouchableOpacity
             style={[styles.googleBtn, isGoogleLoading && { opacity: 0.7 }]}
             onPress={handleGoogleSignUp}
-            disabled={isGoogleLoading || authLoading}
+            disabled={isGoogleLoading || authLoading || isSubmitting}
             activeOpacity={0.8}
           >
             {isGoogleLoading ? (

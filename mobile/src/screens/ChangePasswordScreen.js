@@ -9,26 +9,25 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SIZES, SHADOWS } from '../constants/theme';
+import { ROUTES } from '../constants/routes';
 import { useApp } from '../context/AppContext';
 import { InputField } from '../components/InputField';
 import { PrimaryButton } from '../components/PrimaryButton';
 
 export const ChangePasswordScreen = ({ navigation }) => {
-  const { changeUserPassword, themeColors, isDark, t } = useApp();
+  const { user, changeUserPassword, themeColors, isDark, t } = useApp();
   const styles = useMemo(() => getStyles(themeColors, isDark), [themeColors, isDark]);
+
+  const hasExistingPassword = user?.has_password !== false;
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
-  const [showNewPassword, setShowNewPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
 
-  // Password strength check
   const getPasswordStrength = (pass) => {
     if (!pass) return { label: '', color: COLORS.border, width: '0%' };
     if (pass.length < 6) return { label: 'Weak (min 6 chars)', color: COLORS.danger, width: '30%' };
@@ -46,7 +45,7 @@ export const ChangePasswordScreen = ({ navigation }) => {
     setErrorMessage('');
     setSuccessMessage('');
 
-    if (!currentPassword) {
+    if (hasExistingPassword && !currentPassword) {
       setErrorMessage('Please enter your current password.');
       return;
     }
@@ -56,7 +55,7 @@ export const ChangePasswordScreen = ({ navigation }) => {
       return;
     }
 
-    if (newPassword === currentPassword) {
+    if (hasExistingPassword && newPassword === currentPassword) {
       setErrorMessage('New password must be different from your current password.');
       return;
     }
@@ -68,9 +67,16 @@ export const ChangePasswordScreen = ({ navigation }) => {
 
     setIsLoading(true);
     try {
-      const res = await changeUserPassword(currentPassword, newPassword);
+      const res = await changeUserPassword(
+        hasExistingPassword ? currentPassword : null,
+        newPassword
+      );
       if (res.success) {
-        setSuccessMessage('Password changed successfully!');
+        setSuccessMessage(
+          hasExistingPassword
+            ? 'Password changed successfully!'
+            : 'Local password set successfully! You can now also sign in with email & password.'
+        );
         setCurrentPassword('');
         setNewPassword('');
         setConfirmPassword('');
@@ -95,6 +101,10 @@ export const ChangePasswordScreen = ({ navigation }) => {
     }
   };
 
+  const screenTitle = hasExistingPassword
+    ? t('changePassword') || 'Change Password'
+    : t('setPassword') || 'Set Account Password';
+
   return (
     <SafeAreaView style={styles.safeArea}>
       {/* Header */}
@@ -106,7 +116,7 @@ export const ChangePasswordScreen = ({ navigation }) => {
         >
           <Ionicons name="chevron-back" size={24} color={themeColors.textPrimary} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>{t('changePassword') || 'Change Password'}</Text>
+        <Text style={styles.headerTitle}>{screenTitle}</Text>
         <View style={{ width: 24 }} />
       </View>
 
@@ -115,7 +125,9 @@ export const ChangePasswordScreen = ({ navigation }) => {
         <View style={styles.infoBanner}>
           <Ionicons name="shield-checkmark-outline" size={20} color={COLORS.primary} style={{ marginRight: 10 }} />
           <Text style={styles.infoBannerText}>
-            Choose a strong password containing letters, numbers, and symbols to keep your study materials secure.
+            {hasExistingPassword
+              ? 'Choose a strong password containing letters, numbers, and symbols to keep your study materials secure.'
+              : 'Your account uses Google Sign-In. Set a local password here if you would also like to sign in using your email address.'}
           </Text>
         </View>
 
@@ -136,8 +148,7 @@ export const ChangePasswordScreen = ({ navigation }) => {
 
         {/* Password Fields */}
         <View style={[styles.formCard, SHADOWS.subtle]}>
-          {/* Current Password */}
-          <View style={styles.inputContainer}>
+          {hasExistingPassword ? (
             <InputField
               label={t('currentPassword') || 'Current Password'}
               value={currentPassword}
@@ -146,45 +157,20 @@ export const ChangePasswordScreen = ({ navigation }) => {
                 setErrorMessage('');
               }}
               icon="lock-closed-outline"
-              secureTextEntry={!showCurrentPassword}
+              isPassword
             />
-            <TouchableOpacity
-              style={styles.eyeBtn}
-              onPress={() => setShowCurrentPassword(!showCurrentPassword)}
-              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-            >
-              <Ionicons
-                name={showCurrentPassword ? 'eye-off-outline' : 'eye-outline'}
-                size={20}
-                color={themeColors.textMuted}
-              />
-            </TouchableOpacity>
-          </View>
+          ) : null}
 
-          {/* New Password */}
-          <View style={styles.inputContainer}>
-            <InputField
-              label={t('newPassword') || 'New Password'}
-              value={newPassword}
-              onChangeText={(val) => {
-                setNewPassword(val);
-                setErrorMessage('');
-              }}
-              icon="key-outline"
-              secureTextEntry={!showNewPassword}
-            />
-            <TouchableOpacity
-              style={styles.eyeBtn}
-              onPress={() => setShowNewPassword(!showNewPassword)}
-              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-            >
-              <Ionicons
-                name={showNewPassword ? 'eye-off-outline' : 'eye-outline'}
-                size={20}
-                color={themeColors.textMuted}
-              />
-            </TouchableOpacity>
-          </View>
+          <InputField
+            label={t('newPassword') || 'New Password'}
+            value={newPassword}
+            onChangeText={(val) => {
+              setNewPassword(val);
+              setErrorMessage('');
+            }}
+            icon="key-outline"
+            isPassword
+          />
 
           {/* Password Strength Indicator */}
           {newPassword ? (
@@ -203,36 +189,28 @@ export const ChangePasswordScreen = ({ navigation }) => {
             </View>
           ) : null}
 
-          {/* Confirm Password */}
-          <View style={styles.inputContainer}>
-            <InputField
-              label={t('confirmNewPassword') || 'Confirm New Password'}
-              value={confirmPassword}
-              onChangeText={(val) => {
-                setConfirmPassword(val);
-                setErrorMessage('');
-              }}
-              icon="checkmark-done-outline"
-              secureTextEntry={!showConfirmPassword}
-            />
-            <TouchableOpacity
-              style={styles.eyeBtn}
-              onPress={() => setShowConfirmPassword(!showConfirmPassword)}
-              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-            >
-              <Ionicons
-                name={showConfirmPassword ? 'eye-off-outline' : 'eye-outline'}
-                size={20}
-                color={themeColors.textMuted}
-              />
-            </TouchableOpacity>
-          </View>
+          <InputField
+            label={t('confirmPassword') || 'Confirm New Password'}
+            value={confirmPassword}
+            onChangeText={(val) => {
+              setConfirmPassword(val);
+              setErrorMessage('');
+            }}
+            icon="checkmark-done-outline"
+            isPassword
+          />
         </View>
 
         {/* Buttons */}
         <View style={styles.actionButtons}>
           <PrimaryButton
-            title={isLoading ? 'Updating...' : t('updatePassword') || 'Update Password'}
+            title={
+              isLoading
+                ? 'Updating...'
+                : hasExistingPassword
+                  ? t('updatePassword') || 'Update Password'
+                  : t('setPassword') || 'Set Password'
+            }
             onPress={handleUpdatePassword}
             loading={isLoading}
             style={styles.updateBtn}
@@ -302,34 +280,25 @@ const getStyles = (colors, isDark) =>
       borderWidth: isDark ? 1 : 0,
       borderColor: colors.border,
     },
-    inputContainer: {
-      position: 'relative',
-      marginBottom: 10,
-    },
-    eyeBtn: {
-      position: 'absolute',
-      right: 14,
-      top: 40,
-      padding: 4,
-    },
     meterContainer: {
       marginBottom: 16,
-      marginTop: -4,
+      marginTop: -6,
     },
     meterTrack: {
-      height: 4,
-      backgroundColor: isDark ? '#334155' : '#E2E8F0',
-      borderRadius: 2,
+      height: 6,
+      borderRadius: 3,
+      backgroundColor: isDark ? '#0F172A' : '#E2E8F0',
       overflow: 'hidden',
       marginBottom: 4,
     },
     meterFill: {
       height: '100%',
-      borderRadius: 2,
+      borderRadius: 3,
     },
     meterText: {
       fontSize: 11,
       fontWeight: '700',
+      textAlign: 'right',
     },
     errorBox: {
       flexDirection: 'row',

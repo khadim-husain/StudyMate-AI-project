@@ -10,10 +10,7 @@ class LoginRequest(BaseModel):
     password: str = Field(..., min_length=1, json_schema_extra={"example": "password123"})
 
 class GoogleAuthRequest(BaseModel):
-    id_token: str | None = None
-    email: EmailStr | None = None
-    name: str | None = None
-    avatar_url: str | None = None
+    id_token: str = Field(..., min_length=10, description="Verified Google OAuth ID token")
 
 class TokenResponse(BaseModel):
     access_token: str

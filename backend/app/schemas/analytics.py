@@ -18,6 +18,9 @@ class DashboardStatsResponse(BaseModel):
     total_flashcards: int
     mastered_flashcards: int
     study_streak_days: int = 1
+    total_study_hours: float = 0.0
+    weekly_study_hours: float = 0.0
+    daily_study_hours: float = 0.0
 
 class DailyActivity(BaseModel):
     day: str

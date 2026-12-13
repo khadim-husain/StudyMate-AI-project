@@ -17,8 +17,10 @@ def hash_password(password: str) -> str:
     """Hash password securely using Argon2id."""
     return ph.hash(password)
 
-def verify_password(plain_password: str, hashed_password: str) -> bool:
+def verify_password(plain_password: str, hashed_password: str | None) -> bool:
     """Verify password against Argon2 hash."""
+    if not plain_password or not hashed_password:
+        return False
     try:
         return ph.verify(hashed_password, plain_password)
     except (VerifyMismatchError, VerificationError, InvalidHashError):

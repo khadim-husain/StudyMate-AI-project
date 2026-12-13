@@ -50,6 +50,26 @@ def test_upload_and_process_pdf(client, auth_headers):
     docs = list_resp.json()
     assert any(d["id"] == doc_id for d in docs)
 
+    # Check rename document
+    rename_resp = client.patch(
+        f"/api/v1/documents/{doc_id}",
+        headers=auth_headers,
+        json={"filename": "Deep Learning Notes"}
+    )
+    assert rename_resp.status_code == 200
+    assert rename_resp.json()["filename"] == "Deep Learning Notes.pdf"
+
+    # Check PDF file preview endpoint
+    file_resp = client.get(f"/api/v1/documents/{doc_id}/file", headers=auth_headers)
+    assert file_resp.status_code == 200
+    assert "application/pdf" in file_resp.headers.get("content-type", "")
+    assert file_resp.content.startswith(b"%PDF")
+
+    # Check retry document processing endpoint
+    retry_resp = client.post(f"/api/v1/documents/{doc_id}/retry", headers=auth_headers)
+    assert retry_resp.status_code == 200
+    assert retry_resp.json()["processing_status"] == "completed"
+
     # Check delete document
     del_resp = client.delete(f"/api/v1/documents/{doc_id}", headers=auth_headers)
     assert del_resp.status_code == 200
@@ -81,9 +101,19 @@ def test_cross_user_document_isolation(client, auth_headers, test_user, db_sessi
     resp_a = client.post("/api/v1/documents/upload", headers=auth_headers, files=files)
     doc_id_a = resp_a.json()["id"]
 
-    # Attempt to read as User B -> must return 404
+    # Attempt to read/rename/preview/delete as User B -> must return 404
     resp_b_get = client.get(f"/api/v1/documents/{doc_id_a}", headers=headers_b)
     assert resp_b_get.status_code == 404
+
+    resp_b_rename = client.patch(
+        f"/api/v1/documents/{doc_id_a}",
+        headers=headers_b,
+        json={"filename": "Hijacked.pdf"}
+    )
+    assert resp_b_rename.status_code == 404
+
+    resp_b_file = client.get(f"/api/v1/documents/{doc_id_a}/file", headers=headers_b)
+    assert resp_b_file.status_code == 404
 
     # Attempt to delete as User B -> must return 404
     resp_b_del = client.delete(f"/api/v1/documents/{doc_id_a}", headers=headers_b)

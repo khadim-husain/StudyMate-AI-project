@@ -29,13 +29,20 @@ class StorageService:
                 logger.error(f"Failed to initialize S3 client: {e}. Falling back to local disk storage.")
                 self.is_s3_enabled = False
 
-    def save_file(self, file_bytes: bytes, filename: str, content_type: str = "application/pdf") -> str:
+    def save_file(
+        self,
+        file_bytes: bytes,
+        filename: str,
+        content_type: str = "application/pdf",
+        folder: str = "documents",
+    ) -> str:
         """
         Saves file to Cloud Object Storage (R2/S3) if configured, or local uploads directory.
         Returns the persistent storage identifier or path.
         """
+        folder_clean = (folder or "").strip("/")
         if self.is_s3_enabled and self.s3_client:
-            s3_key = f"documents/{filename}"
+            s3_key = f"{folder_clean}/{filename}" if folder_clean else filename
             try:
                 self.s3_client.put_object(
                     Bucket=settings.S3_BUCKET_NAME,
@@ -49,11 +56,24 @@ class StorageService:
                 logger.error(f"Failed to upload to S3: {e}. Falling back to local disk.")
 
         # Local disk fallback
-        os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
-        local_path = os.path.join(settings.UPLOAD_DIR, filename)
+        target_dir = (
+            settings.UPLOAD_DIR
+            if not folder_clean or folder_clean == "documents"
+            else os.path.join(settings.UPLOAD_DIR, folder_clean)
+        )
+        os.makedirs(target_dir, exist_ok=True)
+        local_path = os.path.join(target_dir, filename)
         with open(local_path, "wb") as f:
             f.write(file_bytes)
         return local_path
+
+    def build_s3_uri(self, folder: str, filename: str) -> Optional[str]:
+        """Construct an S3 URI for an object stored under folder/filename."""
+        if not settings.S3_BUCKET_NAME:
+            return None
+        folder_clean = (folder or "").strip("/")
+        key = f"{folder_clean}/{filename}" if folder_clean else filename
+        return f"s3://{settings.S3_BUCKET_NAME}/{key}"
 
     def get_file_bytes(self, storage_path: str) -> Optional[bytes]:
         """

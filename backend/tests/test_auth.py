@@ -1,4 +1,6 @@
 import uuid
+from unittest.mock import patch
+from app.core.config import settings
 
 def test_health_check(client):
     """Test health endpoint returns 200 with database status connected."""
@@ -87,26 +89,91 @@ def test_change_password_success_and_validation(client, auth_headers):
     assert "successfully" in ok_res.json()["message"]
 
 def test_google_auth_new_and_existing_user(client):
-    """Test Google OAuth authentication creates new user or signs in existing user."""
+    """Test Google OAuth authentication verifies ID token and creates or signs in user."""
     google_email = f"googlestudent_{uuid.uuid4().hex[:6]}@gmail.com"
+    google_sub = f"google-sub-{uuid.uuid4().hex[:10]}"
+    test_client_id = "test-web-client.apps.googleusercontent.com"
 
-    # 1. New user registration via Google
-    res1 = client.post("/api/v1/auth/google", json={
+    mock_claims = {
+        "iss": "https://accounts.google.com",
+        "aud": test_client_id,
+        "sub": google_sub,
         "email": google_email,
+        "email_verified": True,
         "name": "Google Test Student",
-        "avatar_url": "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=200"
-    })
-    assert res1.status_code == 200
-    data1 = res1.json()
-    assert "access_token" in data1
-    assert data1["token_type"] == "bearer"
+        "picture": "https://lh3.googleusercontent.com/a/test_avatar",
+    }
 
-    # 2. Existing user login via Google
-    res2 = client.post("/api/v1/auth/google", json={
-        "email": google_email,
-        "name": "Google Test Student"
+    with patch.object(settings, "GOOGLE_CLIENT_ID_WEB", test_client_id), patch(
+        "app.api.auth.id_token.verify_oauth2_token", return_value=mock_claims
+    ):
+        # 1. New user registration via verified Google ID token
+        res1 = client.post("/api/v1/auth/google", json={
+            "id_token": "mock.valid.google.id.token.1",
+        })
+        assert res1.status_code == 200
+        data1 = res1.json()
+        assert "access_token" in data1
+        assert "refresh_token" in data1
+        assert data1["token_type"] == "bearer"
+
+        # 2. Existing user login via verified Google ID token
+        res2 = client.post("/api/v1/auth/google", json={
+            "id_token": "mock.valid.google.id.token.2",
+        })
+        assert res2.status_code == 200
+        data2 = res2.json()
+        assert "access_token" in data2
+
+
+def test_google_auth_rejects_unverified_or_invalid_tokens(client):
+    """Ensure unverified email payloads, bad audiences, or invalid tokens are rejected."""
+    # Missing id_token must fail validation (422)
+    missing_res = client.post("/api/v1/auth/google", json={
+        "email": "spoofed@gmail.com",
+        "name": "Attacker"
     })
-    assert res2.status_code == 200
-    data2 = res2.json()
-    assert "access_token" in data2
+    assert missing_res.status_code == 422
+
+    # Unverified email or audience mismatch must be rejected with 401
+    test_client_id = "test-web-client.apps.googleusercontent.com"
+    bad_claims = {
+        "iss": "https://accounts.google.com",
+        "aud": "wrong-client-id.apps.googleusercontent.com",
+        "sub": "sub-123",
+        "email": "wrong@gmail.com",
+        "email_verified": True,
+    }
+    with patch.object(settings, "GOOGLE_CLIENT_ID_WEB", test_client_id), patch(
+        "app.api.auth.id_token.verify_oauth2_token", return_value=bad_claims
+    ):
+        bad_aud_res = client.post("/api/v1/auth/google", json={
+            "id_token": "mock.invalid.audience.token"
+        })
+        assert bad_aud_res.status_code == 401
+
+
+def test_refresh_token_lifecycle(client, test_user):
+    """Ensure valid refresh tokens rotate into new access/refresh pairs and invalid ones fail."""
+    login_res = client.post("/api/v1/auth/login", json={
+        "email": test_user.email,
+        "password": "password123"
+    })
+    assert login_res.status_code == 200
+    refresh_token = login_res.json()["refresh_token"]
+    assert refresh_token
+
+    refresh_res = client.post("/api/v1/auth/refresh", json={
+        "refresh_token": refresh_token
+    })
+    assert refresh_res.status_code == 200
+    data = refresh_res.json()
+    assert "access_token" in data
+    assert "refresh_token" in data
+
+    # Using an access token or forged string as refresh token must fail with 401
+    bad_refresh = client.post("/api/v1/auth/refresh", json={
+        "refresh_token": data["access_token"]
+    })
+    assert bad_refresh.status_code == 401
 

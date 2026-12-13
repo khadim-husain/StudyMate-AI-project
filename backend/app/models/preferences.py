@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import String, Boolean, ForeignKey
+from sqlalchemy import String, Boolean, ForeignKey, Integer
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base, TimestampMixin
 
@@ -18,6 +18,8 @@ class UserPreference(Base, TimestampMixin):
 
     theme: Mapped[str] = mapped_column(String(20), default="system", nullable=False)
     language: Mapped[str] = mapped_column(String(10), default="en", nullable=False)
+    daily_goal_hours: Mapped[int] = mapped_column(Integer, default=2, server_default="2", nullable=False)
+    study_reminder_time: Mapped[str] = mapped_column(String(10), default="18:00", server_default="18:00", nullable=False)
 
     # Relationship
     user = relationship("User", back_populates="preferences")

@@ -1,4 +1,5 @@
 import uuid
+from typing import Optional
 from sqlalchemy import String, Integer, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base, TimestampMixin
@@ -14,6 +15,7 @@ class Document(Base, TimestampMixin):
     page_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     processing_status: Mapped[str] = mapped_column(String(50), default="pending", index=True, nullable=False) # pending, processing, completed, failed
     processing_error: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    content_hash: Mapped[Optional[str]] = mapped_column(String(64), index=True, nullable=True)
 
     # Relationships
     user = relationship("User", back_populates="documents")

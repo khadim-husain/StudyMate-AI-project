@@ -1,176 +1,306 @@
-import React, { useMemo } from 'react';
+import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SIZES, SHADOWS } from '../constants/theme';
 import { useTheme } from '../context/AppContext';
+import { CircularScoreRing } from './CircularScoreRing';
 
 export const ProgressCard = ({
-  progressPercent = 68,
-  goalText = 'Complete 5 chapters this month',
-  completedHours = 24,
-  targetHours = 35,
+  percent = 0,
+  completedHours = 0,
+  targetHours = 14,
+  goalText = '',
+  completedTasks = 0,
+  totalTasks = 0,
+  dailyHours = 0,
+  dailyGoalHours = 2,
+  streakDays = 1,
   onPressDetails,
+  onViewDetails,
 }) => {
   const { colors, isDark } = useTheme();
-  const styles = useMemo(() => getStyles(colors, isDark), [colors, isDark]);
+  const safePercent = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+  const weeklyRatio =
+    targetHours > 0 ? Math.min(100, Math.round(((Number(completedHours) || 0) / targetHours) * 100)) : 0;
+  const dailyRatio =
+    dailyGoalHours > 0
+      ? Math.min(100, Math.round(((Number(dailyHours) || 0) / dailyGoalHours) * 100))
+      : 0;
+
+  const handleDetails = onPressDetails || onViewDetails;
 
   return (
-    <View style={[styles.card, SHADOWS.subtle]}>
+    <View
+      style={[
+        styles.container,
+        {
+          backgroundColor: colors.surface,
+          borderColor: colors.border,
+        },
+        !isDark && SHADOWS.subtle,
+      ]}
+    >
+      {/* Header Row */}
       <View style={styles.headerRow}>
-        <Text style={styles.cardHeaderTitle}>Your Learning Progress</Text>
-        <View style={styles.hoursTag}>
-          <Text style={styles.hoursText}>
-            <Text style={styles.hoursBold}>{completedHours}</Text> / {targetHours} hrs
+        <View style={styles.titleRow}>
+          <Text style={[styles.title, { color: colors.textPrimary }]}>
+            Learning Progress
           </Text>
-        </View>
-      </View>
-
-      <View style={styles.bodyRow}>
-        {/* Circular Progress Ring */}
-        <View style={styles.circleOuter}>
-          <View style={styles.circleInner}>
-            <Text style={styles.circlePercent}>{progressPercent}%</Text>
+          <View
+            style={[
+              styles.streakBadge,
+              { backgroundColor: isDark ? '#422006' : '#FEF3C7' },
+            ]}
+          >
+            <Ionicons name="flame" size={12} color="#D97706" style={{ marginRight: 3 }} />
+            <Text style={styles.streakText}>{streakDays || 1}d</Text>
           </View>
         </View>
 
-        {/* Goal Description and Button */}
-        <View style={styles.infoCol}>
-          <Text style={styles.goalLabel}>Study Goal</Text>
-          <Text style={styles.goalText} numberOfLines={2}>
-            {goalText}
-          </Text>
+        {handleDetails ? (
+          <TouchableOpacity
+            onPress={handleDetails}
+            style={[
+              styles.detailsBtn,
+              { backgroundColor: isDark ? '#1E1B4B' : '#EEF2FF' },
+            ]}
+            activeOpacity={0.75}
+          >
+            <Text style={[styles.detailsText, { color: isDark ? '#A5B4FC' : COLORS.primary }]}>
+              View Details
+            </Text>
+            <Ionicons
+              name="chevron-forward"
+              size={13}
+              color={isDark ? '#A5B4FC' : COLORS.primary}
+            />
+          </TouchableOpacity>
+        ) : null}
+      </View>
 
-          {onPressDetails ? (
-            <TouchableOpacity
-              style={styles.detailsBtn}
-              onPress={onPressDetails}
-              activeOpacity={0.8}
+      {/* Main Content */}
+      <View style={styles.mainRow}>
+        <View style={styles.ringCol}>
+          <CircularScoreRing
+            percentage={safePercent}
+            size={94}
+            strokeWidth={9}
+            activeColor={COLORS.primary}
+            trackColor={isDark ? '#1E293B' : '#EDE9FE'}
+            label="Overall"
+            textColor={colors.textPrimary}
+            labelColor={colors.textMuted}
+          />
+        </View>
+
+        <View style={styles.statsCol}>
+          {/* Weekly Study Goal */}
+          <View style={styles.metricBlock}>
+            <View style={styles.metricTopRow}>
+              <Text style={[styles.metricLabel, { color: colors.textSecondary }]}>
+                Weekly Study Goal
+              </Text>
+              <Text style={[styles.metricValue, { color: colors.textPrimary }]}>
+                {completedHours} / {targetHours} hrs
+              </Text>
+            </View>
+            <View
+              style={[
+                styles.progressTrack,
+                { backgroundColor: isDark ? '#1E293B' : '#EEF2FF' },
+              ]}
             >
-              <Text style={styles.detailsBtnText}>View Details</Text>
-              <Ionicons name="chevron-forward" size={13} color={COLORS.textWhite} />
-            </TouchableOpacity>
-          ) : (
-            <View style={styles.miniBarTrack}>
               <View
                 style={[
-                  styles.miniBarFill,
-                  { width: `${Math.min(progressPercent, 100)}%` },
+                  styles.progressFill,
+                  { width: `${weeklyRatio}%`, backgroundColor: COLORS.primary },
                 ]}
               />
             </View>
-          )}
+          </View>
+
+          {/* Daily Progress */}
+          <View style={styles.metricBlock}>
+            <View style={styles.metricTopRow}>
+              <Text style={[styles.metricLabel, { color: colors.textSecondary }]}>
+                Daily Progress
+              </Text>
+              <Text style={[styles.metricValue, { color: colors.textPrimary }]}>
+                {dailyHours} / {dailyGoalHours} hrs
+              </Text>
+            </View>
+            <View
+              style={[
+                styles.progressTrack,
+                { backgroundColor: isDark ? '#1E293B' : '#ECFDF5' },
+              ]}
+            >
+              <View
+                style={[
+                  styles.progressFill,
+                  { width: `${dailyRatio}%`, backgroundColor: '#10B981' },
+                ]}
+              />
+            </View>
+          </View>
+
+          {/* Summary Mini Pills */}
+          <View style={styles.miniPillsRow}>
+            <View
+              style={[
+                styles.miniPill,
+                { backgroundColor: isDark ? '#0F172A' : '#F8FAFC', borderColor: colors.border },
+              ]}
+            >
+              <Ionicons name="checkmark-done" size={13} color="#10B981" style={{ marginRight: 4 }} />
+              <Text style={[styles.miniPillText, { color: colors.textPrimary }]}>
+                {completedTasks}/{totalTasks} Tasks
+              </Text>
+            </View>
+            <View
+              style={[
+                styles.miniPill,
+                { backgroundColor: isDark ? '#0F172A' : '#F8FAFC', borderColor: colors.border },
+              ]}
+            >
+              <Ionicons name="time-outline" size={13} color={COLORS.primary} style={{ marginRight: 4 }} />
+              <Text style={[styles.miniPillText, { color: colors.textPrimary }]}>
+                {completedHours}h Studied
+              </Text>
+            </View>
+          </View>
         </View>
       </View>
+
+      {goalText ? (
+        <View style={[styles.footerStrip, { borderTopColor: colors.border }]}>
+          <Ionicons
+            name="sparkles-outline"
+            size={13}
+            color={isDark ? '#A5B4FC' : COLORS.primary}
+            style={{ marginRight: 6 }}
+          />
+          <Text style={[styles.goalText, { color: colors.textSecondary }]} numberOfLines={1}>
+            {goalText}
+          </Text>
+        </View>
+      ) : null}
     </View>
   );
 };
 
-const getStyles = (colors, isDark) =>
-  StyleSheet.create({
-    card: {
-      backgroundColor: colors.surface,
-      borderRadius: SIZES.radiusLg,
-      padding: 18,
-      marginVertical: 10,
-      borderWidth: 1,
-      borderColor: colors.border,
-    },
-    headerRow: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      marginBottom: 14,
-    },
-    cardHeaderTitle: {
-      fontSize: SIZES.fontMd,
-      fontWeight: '800',
-      color: colors.textPrimary,
-    },
-    hoursTag: {
-      backgroundColor: isDark ? '#1E1B4B' : colors.surfaceSubtle,
-      paddingHorizontal: 10,
-      paddingVertical: 4,
-      borderRadius: SIZES.radiusSm,
-    },
-    hoursText: {
-      fontSize: SIZES.fontXs,
-      color: colors.textSecondary,
-      fontWeight: '600',
-    },
-    hoursBold: {
-      color: isDark ? '#A5B4FC' : COLORS.primary,
-      fontWeight: '800',
-    },
-    bodyRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-    },
-    circleOuter: {
-      width: 74,
-      height: 74,
-      borderRadius: 37,
-      borderWidth: 5,
-      borderColor: isDark ? '#334155' : '#E0F2FE',
-      borderTopColor: COLORS.cyan,
-      borderRightColor: COLORS.primary,
-      borderBottomColor: COLORS.primary,
-      alignItems: 'center',
-      justifyContent: 'center',
-      marginRight: 16,
-      backgroundColor: isDark ? '#0F172A' : colors.surfaceSubtle,
-    },
-    circleInner: {
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    circlePercent: {
-      fontSize: 16,
-      fontWeight: '800',
-      color: colors.textPrimary,
-    },
-    infoCol: {
-      flex: 1,
-      justifyContent: 'center',
-    },
-    goalLabel: {
-      fontSize: SIZES.fontXs,
-      color: colors.textSecondary,
-      fontWeight: '600',
-      textTransform: 'uppercase',
-      letterSpacing: 0.5,
-      marginBottom: 2,
-    },
-    goalText: {
-      fontSize: SIZES.fontSm,
-      fontWeight: '700',
-      color: colors.textPrimary,
-      marginBottom: 10,
-    },
-    detailsBtn: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: COLORS.primary,
-      paddingVertical: 6,
-      paddingHorizontal: 12,
-      borderRadius: SIZES.radiusSm,
-      alignSelf: 'flex-start',
-    },
-    detailsBtnText: {
-      color: COLORS.textWhite,
-      fontSize: 12,
-      fontWeight: '700',
-      marginRight: 4,
-    },
-    miniBarTrack: {
-      height: 6,
-      backgroundColor: isDark ? '#334155' : '#E2E8F0',
-      borderRadius: 3,
-      overflow: 'hidden',
-    },
-    miniBarFill: {
-      height: '100%',
-      backgroundColor: COLORS.primary,
-      borderRadius: 3,
-    },
-  });
+const styles = StyleSheet.create({
+  container: {
+    borderRadius: SIZES.radiusLg,
+    padding: 16,
+    borderWidth: 1,
+    marginBottom: 6,
+  },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  title: {
+    fontSize: 16,
+    fontWeight: '800',
+    marginRight: 8,
+  },
+  streakBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  streakText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#B45309',
+  },
+  detailsBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  detailsText: {
+    fontSize: 12,
+    fontWeight: '700',
+    marginRight: 2,
+  },
+  mainRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  ringCol: {
+    marginRight: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  statsCol: {
+    flex: 1,
+    justifyContent: 'center',
+  },
+  metricBlock: {
+    marginBottom: 10,
+  },
+  metricTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 5,
+  },
+  metricLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  metricValue: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  progressTrack: {
+    height: 6,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 999,
+  },
+  miniPillsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 2,
+  },
+  miniPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  miniPillText: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  footerStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: 1,
+  },
+  goalText: {
+    fontSize: 12,
+    fontWeight: '500',
+    flex: 1,
+  },
+});

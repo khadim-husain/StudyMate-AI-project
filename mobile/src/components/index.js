@@ -11,3 +11,8 @@ export { EmptyState } from './EmptyState';
 export { LoadingIndicator } from './LoadingIndicator';
 export { Badge } from './Badge';
 export { GoogleIcon } from './GoogleIcon';
+export { Avatar } from './Avatar';
+export { MarkdownRenderer } from './MarkdownRenderer';
+export { ChatQuizCard } from './ChatQuizCard';
+export { CircularScoreRing } from './CircularScoreRing';
+export { ProfileAvatarPicker } from './ProfileAvatarPicker';

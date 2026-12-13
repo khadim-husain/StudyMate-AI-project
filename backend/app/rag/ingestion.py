@@ -1,3 +1,4 @@
+import hashlib
 import logging
 from sqlalchemy.orm import Session
 from app.models.document import Document
@@ -9,6 +10,16 @@ from app.ai.embedding_service import embedding_service
 logger = logging.getLogger(__name__)
 
 class DocumentIngestionService:
+    @staticmethod
+    def compute_content_hash(texts: list[str]) -> str:
+        """Compute a deterministic SHA-256 hash over normalized document text blocks."""
+        h = hashlib.sha256()
+        for t in texts:
+            if t:
+                h.update(t.encode("utf-8", errors="ignore"))
+                h.update(b"\n")
+        return h.hexdigest()
+
     @staticmethod
     def process_document(db: Session, document_id: str) -> bool:
         """Process an uploaded PDF: extract pages, chunk text, generate embeddings, and store in DB."""
@@ -39,18 +50,24 @@ class DocumentIngestionService:
 
             if not raw_chunks:
                 # Document has no readable text (likely scanned without OCR)
+                doc.content_hash = DocumentIngestionService.compute_content_hash([p.get("text", "") for p in pages])
                 doc.processing_status = "completed"
                 doc.processing_error = "Document has minimal extractable text. Scanned document OCR may be needed."
                 db.commit()
                 return True
 
+            # Compute deterministic content hash from chunk text for summary caching
+            doc.content_hash = DocumentIngestionService.compute_content_hash([c["content"] for c in raw_chunks])
+
             # Clean any existing chunks for retries to prevent duplicate chunks
             db.query(DocumentChunk).filter(DocumentChunk.document_id == doc.id).delete()
 
-            # 4. Generate Embeddings & Store Chunks
-            for chunk_data in raw_chunks:
-                vector = embedding_service.get_embedding(chunk_data["content"])
-                chunk_record = DocumentChunk(
+            # 4. Generate Batch Embeddings & Store Chunks
+            chunk_texts = [chunk_data["content"] for chunk_data in raw_chunks]
+            vectors = embedding_service.get_embeddings_batch(chunk_texts)
+
+            chunk_records = [
+                DocumentChunk(
                     document_id=doc.id,
                     user_id=doc.user_id,
                     chunk_index=chunk_data["chunk_index"],
@@ -58,7 +75,9 @@ class DocumentIngestionService:
                     content=chunk_data["content"],
                     embedding=vector
                 )
-                db.add(chunk_record)
+                for chunk_data, vector in zip(raw_chunks, vectors)
+            ]
+            db.add_all(chunk_records)
 
             doc.processing_status = "completed"
             doc.processing_error = None

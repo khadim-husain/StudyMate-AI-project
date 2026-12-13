@@ -7,9 +7,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 import secrets
 import hashlib
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from fastapi.testclient import TestClient
 from app.main import app
+from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models.user import User
 from app.core.security import hash_password
@@ -114,35 +116,46 @@ def test_forgot_password_and_reset_flow():
 def test_google_auth_flow():
     db = SessionLocal()
     test_google_email = f"google_test_{secrets.token_hex(4)}@university.edu"
+    test_sub = f"google_sub_{secrets.token_hex(6)}"
+    test_client_id = "test-web-client.apps.googleusercontent.com"
+    mock_claims = {
+        "iss": "https://accounts.google.com",
+        "aud": test_client_id,
+        "sub": test_sub,
+        "email": test_google_email,
+        "email_verified": True,
+        "name": "Google Test Student",
+        "picture": "https://lh3.googleusercontent.com/test_avatar",
+    }
 
     try:
-        # Test creating new user via Google
-        resp = client.post("/api/v1/auth/google", json={
-            "email": test_google_email,
-            "name": "Google Test Student",
-            "avatar_url": "https://lh3.googleusercontent.com/test_avatar"
-        })
-        assert resp.status_code == 200
-        data = resp.json()
-        assert "access_token" in data
-        assert "refresh_token" in data
+        with patch.object(settings, "GOOGLE_CLIENT_ID_WEB", test_client_id), patch(
+            "app.api.auth.id_token.verify_oauth2_token", return_value=mock_claims
+        ):
+            # Test creating new user via verified Google ID token
+            resp = client.post("/api/v1/auth/google", json={
+                "id_token": "mock_valid_google_token_flow_1"
+            })
+            assert resp.status_code == 200
+            data = resp.json()
+            assert "access_token" in data
+            assert "refresh_token" in data
 
-        # Verify user was saved in DB with auth_provider google
-        user = db.query(User).filter(User.email == test_google_email).first()
-        assert user is not None
-        assert user.full_name == "Google Test Student"
-        assert user.auth_provider == "google"
-        assert user.email_verified is True
+            # Verify user was saved in DB with auth_provider google
+            user = db.query(User).filter(User.email == test_google_email).first()
+            assert user is not None
+            assert user.full_name == "Google Test Student"
+            assert user.auth_provider == "google"
+            assert user.email_verified is True
 
-        # Test subsequent login with same Google account
-        resp_subsequent = client.post("/api/v1/auth/google", json={
-            "email": test_google_email,
-            "name": "Google Test Student"
-        })
-        assert resp_subsequent.status_code == 200
-        assert "access_token" in resp_subsequent.json()
+            # Test subsequent login with same Google account
+            resp_subsequent = client.post("/api/v1/auth/google", json={
+                "id_token": "mock_valid_google_token_flow_2"
+            })
+            assert resp_subsequent.status_code == 200
+            assert "access_token" in resp_subsequent.json()
 
-        print("GOOGLE AUTH FLOW TEST PASSED COMPLETELY!")
+            print("GOOGLE AUTH FLOW TEST PASSED COMPLETELY!")
 
     finally:
         # Cleanup

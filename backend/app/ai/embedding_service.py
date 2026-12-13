@@ -40,9 +40,32 @@ class EmbeddingService:
         # Deterministic normalized hash-based embedding for testing / offline environments
         return self._generate_fallback_embedding(text)
 
-    def get_embeddings_batch(self, texts: List[str]) -> List[List[float]]:
-        """Batch embedding generation."""
-        return [self.get_embedding(t) for t in texts]
+    def get_embeddings_batch(self, texts: List[str], batch_size: int = 50) -> List[List[float]]:
+        """Batch embedding generation using single API calls per chunk batch to minimize latency."""
+        if not texts:
+            return []
+
+        if not self._client:
+            return [self._generate_fallback_embedding(t) if t else [0.0] * self.dimension for t in texts]
+
+        vectors: List[List[float]] = []
+        for start in range(0, len(texts), batch_size):
+            batch = [t or " " for t in texts[start:start + batch_size]]
+            try:
+                result = self._client.models.embed_content(
+                    model=self.model,
+                    contents=batch
+                )
+                if hasattr(result, "embeddings") and result.embeddings and len(result.embeddings) == len(batch):
+                    vectors.extend([emb.values for emb in result.embeddings])
+                    continue
+            except Exception as e:
+                logger.warning(f"Gemini batch embed_content failed ({len(batch)} items): {e}. Falling back per item.")
+
+            for item in batch:
+                vectors.append(self.get_embedding(item))
+
+        return vectors
 
     def _generate_fallback_embedding(self, text: str) -> List[float]:
         """Generate a deterministic 768-dimensional unit vector from text tokens."""

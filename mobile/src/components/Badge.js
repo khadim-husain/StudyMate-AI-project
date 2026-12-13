@@ -9,16 +9,16 @@ export const Badge = ({ label, variant = 'primary', size = 'md' }) => {
       case 'Completed':
         return { bg: '#DCFCE7', text: '#059669', border: '#86EFAC' };
       case 'warning':
-      case 'Processing':
       case 'Medium':
         return { bg: '#FEF3C7', text: '#D97706', border: '#FDE68A' };
+      case 'Processing':
+      case 'Low':
+      case 'info':
+        return { bg: '#DBEAFE', text: '#2563EB', border: '#BFDBFE' };
       case 'danger':
       case 'High':
       case 'Failed':
         return { bg: '#FEE2E2', text: '#DC2626', border: '#FCA5A5' };
-      case 'Low':
-      case 'info':
-        return { bg: '#DBEAFE', text: '#2563EB', border: '#BFDBFE' };
       case 'purple':
       case 'primary':
       default:

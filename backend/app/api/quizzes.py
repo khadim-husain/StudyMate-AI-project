@@ -34,8 +34,19 @@ def generate_quiz(
         if not doc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
         doc_title = doc.filename
-        chunks = db.query(DocumentChunk).filter(DocumentChunk.document_id == doc.id).all()
-        source_text = "\n\n".join(c.content for c in chunks[:15])
+        chunk_rows = (
+            db.query(DocumentChunk.content)
+            .filter(DocumentChunk.document_id == doc.id)
+            .order_by(DocumentChunk.chunk_index.asc())
+            .all()
+        )
+        chunk_texts = [row[0] for row in chunk_rows if row and row[0]]
+        if len(chunk_texts) > 15:
+            step = (len(chunk_texts) - 1) / 14
+            sampled = [chunk_texts[round(i * step)] for i in range(15)]
+            source_text = "\n\n".join(sampled)
+        else:
+            source_text = "\n\n".join(chunk_texts)
 
     raw_questions = gemini_service.generate_quiz(
         topic=doc_title,

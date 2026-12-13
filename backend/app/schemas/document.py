@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from datetime import datetime
 from typing import Optional
 
@@ -14,6 +14,9 @@ class DocumentResponse(BaseModel):
     processing_error: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+
+class DocumentUpdateRequest(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=255)
 
 class DocumentStatusResponse(BaseModel):
     id: str
