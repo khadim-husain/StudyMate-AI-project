@@ -53,19 +53,32 @@ export const TasksScreen = ({ navigation }) => {
     return true;
   });
 
+  const [taskError, setTaskError] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+
   const handleSave = async () => {
-    if (!title.trim()) return;
+    if (!title.trim() || isSaving) return;
+    setTaskError('');
+    setIsSaving(true);
+    try {
+      const res = await addTask({
+        title: title.trim(),
+        subject: subject.trim() || 'General Study',
+        dueTime: 'Today',
+        dueDate: new Date().toISOString().split('T')[0],
+        priority,
+      });
 
-    await addTask({
-      title: title.trim(),
-      subject: subject.trim() || 'General Study',
-      dueTime: 'Today',
-      priority,
-    });
-
-    setTitle('');
-    setSubject('');
-    setIsModalOpen(false);
+      if (res?.success) {
+        setTitle('');
+        setSubject('');
+        setIsModalOpen(false);
+      } else {
+        setTaskError(res?.error || 'Could not save study task.');
+      }
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -227,10 +240,17 @@ export const TasksScreen = ({ navigation }) => {
               icon="book-outline"
             />
 
+            {taskError ? (
+              <Text style={{ color: COLORS.danger, fontSize: 12, fontWeight: '600', marginTop: 6 }}>
+                {taskError}
+              </Text>
+            ) : null}
+
             <PrimaryButton
-              title="Save Task"
+              title={isSaving ? 'Saving...' : 'Save Task'}
               onPress={handleSave}
-              disabled={!title.trim()}
+              loading={isSaving}
+              disabled={!title.trim() || isSaving}
               style={{ marginTop: 16 }}
             />
           </View>

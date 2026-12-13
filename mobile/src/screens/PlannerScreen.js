@@ -52,20 +52,32 @@ export const PlannerScreen = ({ navigation }) => {
   const [taskTime, setTaskTime] = useState('9:00 AM - 10:00 AM');
   const [taskPriority, setTaskPriority] = useState('High');
 
+  const [taskError, setTaskError] = useState('');
+  const [isSavingTask, setIsSavingTask] = useState(false);
+
   const handleCreateTask = async () => {
-    if (!taskTitle.trim()) return;
+    if (!taskTitle.trim() || isSavingTask) return;
+    setTaskError('');
+    setIsSavingTask(true);
+    try {
+      const res = await addTask({
+        title: taskTitle.trim(),
+        subject: taskSubject.trim() || 'General Study',
+        dueTime: taskTime,
+        dueDate: new Date().toISOString().split('T')[0],
+        priority: taskPriority,
+      });
 
-    await addTask({
-      title: taskTitle.trim(),
-      subject: taskSubject.trim() || 'General Study',
-      dueTime: taskTime,
-      dueDate: new Date().toISOString().split('T')[0],
-      priority: taskPriority,
-    });
-
-    setTaskTitle('');
-    setTaskSubject('');
-    setIsModalOpen(false);
+      if (res?.success) {
+        setTaskTitle('');
+        setTaskSubject('');
+        setIsModalOpen(false);
+      } else {
+        setTaskError(res?.error || 'Could not save study task.');
+      }
+    } finally {
+      setIsSavingTask(false);
+    }
   };
 
   return (
@@ -215,10 +227,17 @@ export const PlannerScreen = ({ navigation }) => {
               icon="time-outline"
             />
 
+            {taskError ? (
+              <Text style={{ color: COLORS.danger, fontSize: 12, fontWeight: '600', marginTop: 6 }}>
+                {taskError}
+              </Text>
+            ) : null}
+
             <PrimaryButton
-              title="Save Task"
+              title={isSavingTask ? 'Saving...' : 'Save Task'}
               onPress={handleCreateTask}
-              disabled={!taskTitle.trim()}
+              loading={isSavingTask}
+              disabled={!taskTitle.trim() || isSavingTask}
               style={{ marginTop: 16 }}
             />
           </View>

@@ -14,6 +14,11 @@ export const SplashScreen = ({ navigation }) => {
 
   const [minTimeElapsed, setMinTimeElapsed] = React.useState(false);
 
+  const authLoadingRef = useRef(authLoading);
+  const isAuthenticatedRef = useRef(isAuthenticated);
+  authLoadingRef.current = authLoading;
+  isAuthenticatedRef.current = isAuthenticated;
+
   useEffect(() => {
     Animated.parallel([
       Animated.timing(fadeAnim, {
@@ -38,20 +43,18 @@ export const SplashScreen = ({ navigation }) => {
       setMinTimeElapsed(true);
     }, 1800);
 
-    // Hard failsafe in case auth network check hangs
+    // Hard failsafe after Render cold-start window (25s)
     const failsafe = setTimeout(() => {
-      if (isAuthenticated) {
-        navigation.replace(ROUTES.MAIN_TABS);
-      } else {
-        navigation.replace(ROUTES.ONBOARDING);
+      if (authLoadingRef.current) {
+        navigation.replace(isAuthenticatedRef.current ? ROUTES.MAIN_TABS : ROUTES.ONBOARDING);
       }
-    }, 3800);
+    }, 25000);
 
     return () => {
       clearTimeout(timer);
       clearTimeout(failsafe);
     };
-  }, [navigation, fadeAnim, scaleAnim, progressAnim, isAuthenticated]);
+  }, [navigation, fadeAnim, scaleAnim, progressAnim]);
 
   useEffect(() => {
     if (minTimeElapsed && !authLoading) {
@@ -118,6 +121,9 @@ export const SplashScreen = ({ navigation }) => {
         <View style={styles.progressTrack}>
           <Animated.View style={[styles.progressFill, { width: progressWidth }]} />
         </View>
+        {minTimeElapsed && authLoading ? (
+          <Text style={styles.connectingHint}>Connecting to StudyMate Cloud...</Text>
+        ) : null}
       </Animated.View>
 
       <View style={styles.footer}>
@@ -221,6 +227,12 @@ const styles = StyleSheet.create({
     height: '100%',
     backgroundColor: '#38BDF8',
     borderRadius: 2,
+  },
+  connectingHint: {
+    marginTop: 14,
+    fontSize: 12,
+    fontWeight: '600',
+    color: 'rgba(148, 163, 184, 0.9)',
   },
   footer: {
     position: 'absolute',

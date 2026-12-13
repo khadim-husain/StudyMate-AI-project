@@ -1,56 +1,119 @@
-import { Platform, NativeModules } from 'react-native';
+import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { formatDocumentTitle, formatFileSize } from '../utils/formatters';
-import {
-  MOCK_USER,
-  MOCK_DOCUMENTS,
-  MOCK_TASKS,
-  MOCK_QUIZ,
-  MOCK_FLASHCARDS,
-  MOCK_CHAT_MESSAGES,
-  MOCK_ANALYTICS,
-  MOCK_CHAT_HISTORIES,
-} from './mockData';
 
-// Set to FALSE to connect to the live FastAPI PostgreSQL backend!
 export const USE_MOCK_DATA = false;
 
-// Candidate URLs for StudyMate AI Backend
-export const CANDIDATE_URLS = {
-  PRODUCTION_RENDER: 'https://studymate-ai-backend-cwa4.onrender.com/api/v1',
-  CLOUDFLARE_TUNNEL: 'https://ceiling-ministry-investing-kitty.trycloudflare.com/api/v1',
-  LAN_CURRENT: 'http://172.19.119.123:8000/api/v1',
-  TUNNEL: 'https://studymate-ai-dev.loca.lt/api/v1',
-  TUNNEL_FALLBACK: 'https://studymate-ai-api.loca.lt/api/v1',
-  LAN_HOTSPOT: 'http://172.20.10.5:8000/api/v1',
-  LAN_WIFI: 'http://10.10.5.167:8000/api/v1',
-  LOCALHOST: 'http://localhost:8000/api/v1',
-  EMULATOR: 'http://10.0.2.2:8000/api/v1',
+const isDevRuntime = typeof __DEV__ !== 'undefined' && __DEV__;
+
+const normalizeApiBaseUrl = (rawUrl) => {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const cleaned = rawUrl.trim().replace(/\/+$/, '');
+  if (!cleaned.startsWith('http://') && !cleaned.startsWith('https://')) {
+    return '';
+  }
+  return cleaned.endsWith('/api/v1') ? cleaned : `${cleaned}/api/v1`;
 };
+
+const DEFAULT_PRODUCTION_RENDER = 'https://studymate-backend-3iu6.onrender.com/api/v1';
+
+export const CANDIDATE_URLS = {
+  PRODUCTION_RENDER: DEFAULT_PRODUCTION_RENDER,
+};
+
+const getConfiguredEnvApiUrl = () => normalizeApiBaseUrl(process.env.EXPO_PUBLIC_API_URL || '');
 
 // Cached active backend URL
 let activeBackendUrl = null;
 
-// AsyncStorage key for user-configured or verified server URL
+// AsyncStorage key for verified server URL
 const SERVER_URL_KEY = '@studymate_active_server';
 
-// Initialize and restore verified URL from storage
-AsyncStorage.getItem(SERVER_URL_KEY).then((stored) => {
-  if (stored && stored.startsWith('http')) {
-    activeBackendUrl = stored;
-  }
-}).catch(() => { });
+const isProductionUrlAllowed = (url) => {
+  if (!url) return false;
+  const envUrl = getConfiguredEnvApiUrl();
+  const normalized = normalizeApiBaseUrl(url);
+  return (
+    normalized === DEFAULT_PRODUCTION_RENDER ||
+    (Boolean(envUrl) && normalized === envUrl)
+  );
+};
+
+// Restore verified URL only if still valid for current environment
+AsyncStorage.getItem(SERVER_URL_KEY)
+  .then((stored) => {
+    if (!stored || !stored.startsWith('http')) return;
+    if (!isDevRuntime && !isProductionUrlAllowed(stored)) {
+      AsyncStorage.removeItem(SERVER_URL_KEY).catch(() => {});
+      return;
+    }
+    if (stored.includes('studymate-ai-backend-cwa4.onrender.com') || stored.includes('trycloudflare.com') || stored.includes('loca.lt')) {
+      AsyncStorage.removeItem(SERVER_URL_KEY).catch(() => {});
+      return;
+    }
+    activeBackendUrl = normalizeApiBaseUrl(stored);
+  })
+  .catch(() => {});
+
+const buildTunnelHeaders = (url) =>
+  url && url.includes('loca.lt')
+    ? {
+        'bypass-tunnel-reminder': 'true',
+        'Bypass-Tunnel-Reminder': 'true',
+      }
+    : {};
 
 /**
- * Returns the list of candidates to try in order of priority.
- * Detects whether Expo is running in tunnel mode (e.g. ngrok / exp.direct)
- * and prioritizes cloud tunnels to eliminate local LAN timeouts.
+ * Returns the list of backend base URL candidates in priority order.
+ * Production builds connect strictly to the configured HTTPS Render backend.
  */
 export const getServerCandidates = () => {
   const candidates = [];
 
-  // Web running locally on laptop: prioritize local backend directly
+  // 1. Environment variable override (EXPO_PUBLIC_API_URL)
+  const envApiUrl = getConfiguredEnvApiUrl();
+  if (envApiUrl && !candidates.includes(envApiUrl)) {
+    candidates.push(envApiUrl);
+  }
+
+  // 2. Deployed production Render backend
+  if (!candidates.includes(CANDIDATE_URLS.PRODUCTION_RENDER)) {
+    candidates.push(CANDIDATE_URLS.PRODUCTION_RENDER);
+  }
+
+  // Production APK / release bundles use only verified HTTPS production endpoints
+  if (!isDevRuntime) {
+    return candidates;
+  }
+
+  // 3. Previously verified dev server URL (dev mode only)
+  if (activeBackendUrl && !candidates.includes(activeBackendUrl)) {
+    candidates.push(activeBackendUrl);
+  }
+
+  // 4. Dev dynamic host from Metro if running locally
+  const hostUri =
+    Constants?.expoConfig?.hostUri ||
+    Constants?.manifest2?.extra?.expoClient?.hostUri ||
+    Constants?.manifest?.debuggerHost ||
+    '';
+  const host = hostUri.split(':')[0];
+  if (
+    host &&
+    host !== 'localhost' &&
+    host !== '127.0.0.1' &&
+    !host.includes('ngrok') &&
+    !host.includes('exp.direct') &&
+    !host.includes('expo.app')
+  ) {
+    const dynamicHostUrl = `http://${host}:8000/api/v1`;
+    if (!candidates.includes(dynamicHostUrl)) {
+      candidates.push(dynamicHostUrl);
+    }
+  }
+
+  // 5. Dev localhost web fallback (only when developing locally)
   if (
     Platform.OS === 'web' &&
     typeof window !== 'undefined' &&
@@ -63,112 +126,27 @@ export const getServerCandidates = () => {
     }
   }
 
-  // 1. Build-time or runtime environment variable override (e.g. for EAS production builds or custom tunnels)
-  const envApiUrl = process.env.EXPO_PUBLIC_API_URL;
-  if (envApiUrl && envApiUrl.startsWith('http')) {
-    const cleanEnvUrl = envApiUrl.replace(/\/+$/, '');
-    const finalEnvUrl = cleanEnvUrl.endsWith('/api/v1') ? cleanEnvUrl : `${cleanEnvUrl}/api/v1`;
-    if (!candidates.includes(finalEnvUrl)) {
-      candidates.push(finalEnvUrl);
-    }
-  }
-
-  // 2. Default production cloud backend on Render
-  if (!candidates.includes(CANDIDATE_URLS.PRODUCTION_RENDER)) {
-    candidates.push(CANDIDATE_URLS.PRODUCTION_RENDER);
-  }
-
-  // 3. If user previously had a verified or custom URL, try it
-  if (activeBackendUrl && !candidates.includes(activeBackendUrl)) {
-    candidates.push(activeBackendUrl);
-  }
-
-  // 3. Web browser: use window hostname or localhost
-  if (Platform.OS === 'web') {
-    if (typeof window !== 'undefined' && window.location && window.location.hostname) {
-      const webHostUrl = `http://${window.location.hostname}:8000/api/v1`;
-      if (!candidates.includes(webHostUrl)) candidates.push(webHostUrl);
-    }
-    if (!candidates.includes(CANDIDATE_URLS.LOCALHOST)) {
-      candidates.push(CANDIDATE_URLS.LOCALHOST);
-    }
-    return candidates;
-  }
-
-  // 3.5. Cloudflare Tunnel (reliable public HTTPS, bypasses all firewall and local IP changes)
-  if (CANDIDATE_URLS.CLOUDFLARE_TUNNEL && !candidates.includes(CANDIDATE_URLS.CLOUDFLARE_TUNNEL)) {
-    candidates.push(CANDIDATE_URLS.CLOUDFLARE_TUNNEL);
-  }
-
-  // 4. Check if Metro is running via Tunnel (e.g. ngrok or exp.direct)
-  const hostUri =
-    Constants?.expoConfig?.hostUri ||
-    Constants?.manifest2?.extra?.expoClient?.hostUri ||
-    Constants?.manifest?.debuggerHost ||
-    '';
-  const isTunnelMode = hostUri.includes('exp.direct') || hostUri.includes('ngrok');
-
-  if (isTunnelMode) {
-    // When running Expo in tunnel mode, physical devices connect over the internet.
-    if (!candidates.includes(CANDIDATE_URLS.CLOUDFLARE_TUNNEL)) candidates.push(CANDIDATE_URLS.CLOUDFLARE_TUNNEL);
-    if (!candidates.includes(CANDIDATE_URLS.TUNNEL)) candidates.push(CANDIDATE_URLS.TUNNEL);
-    if (!candidates.includes(CANDIDATE_URLS.TUNNEL_FALLBACK)) candidates.push(CANDIDATE_URLS.TUNNEL_FALLBACK);
-  }
-
-  // 5. Local network dynamic host (from Metro hostUri if not tunnel)
-  const host = hostUri.split(':')[0];
-  if (host && host !== 'localhost' && host !== '127.0.0.1' && !host.includes('ngrok') && !host.includes('exp.direct')) {
-    const dynamicHostUrl = `http://${host}:8000/api/v1`;
-    if (!candidates.includes(dynamicHostUrl)) candidates.push(dynamicHostUrl);
-  }
-
-  // 6. LAN Wi-Fi / Hotspot IPs (for physical Android phone connecting to development PC)
-  if (!candidates.includes(CANDIDATE_URLS.LAN_CURRENT)) {
-    candidates.push(CANDIDATE_URLS.LAN_CURRENT);
-  }
-  if (!candidates.includes(CANDIDATE_URLS.LAN_HOTSPOT)) {
-    candidates.push(CANDIDATE_URLS.LAN_HOTSPOT);
-  }
-  if (!candidates.includes(CANDIDATE_URLS.LAN_WIFI)) {
-    candidates.push(CANDIDATE_URLS.LAN_WIFI);
-  }
-
-  // 7. Tunnel endpoints (if not already added in tunnel mode)
-  if (!candidates.includes(CANDIDATE_URLS.TUNNEL)) {
-    candidates.push(CANDIDATE_URLS.TUNNEL);
-  }
-  if (!candidates.includes(CANDIDATE_URLS.TUNNEL_FALLBACK)) {
-    candidates.push(CANDIDATE_URLS.TUNNEL_FALLBACK);
-  }
-
-  // 8. Android Emulator (only if running inside emulator)
-  if (Platform.OS === 'android' && !candidates.includes(CANDIDATE_URLS.EMULATOR)) {
-    candidates.push(CANDIDATE_URLS.EMULATOR);
-  }
-
-  // 9. Localhost fallback
-  if (!candidates.includes(CANDIDATE_URLS.LOCALHOST)) {
-    candidates.push(CANDIDATE_URLS.LOCALHOST);
-  }
-
   return candidates;
 };
 
-// Dynamically resolves host IP so physical phones and web clients connect seamlessly
 export const getBackendBaseUrl = () => {
-  if (activeBackendUrl) return activeBackendUrl;
+  if (activeBackendUrl && (isDevRuntime || isProductionUrlAllowed(activeBackendUrl))) {
+    return activeBackendUrl;
+  }
   const candidates = getServerCandidates();
-  return candidates[0] || CANDIDATE_URLS.TUNNEL;
+  return candidates[0] || CANDIDATE_URLS.PRODUCTION_RENDER;
 };
 
 export const setCustomServerUrl = async (url) => {
-  if (!url) return;
-  const cleanUrl = url.trim().replace(/\/+$/, '');
-  const finalUrl = cleanUrl.endsWith('/api/v1') ? cleanUrl : `${cleanUrl}/api/v1`;
+  const finalUrl = normalizeApiBaseUrl(url);
+  if (!finalUrl) return null;
+  if (!isDevRuntime && !isProductionUrlAllowed(finalUrl)) {
+    return null;
+  }
   activeBackendUrl = finalUrl;
   try {
     await AsyncStorage.setItem(SERVER_URL_KEY, finalUrl);
-  } catch (_) { }
+  } catch (_) {}
   return finalUrl;
 };
 
@@ -192,16 +170,16 @@ export const resolveAssetUrl = (assetPath) => {
 };
 
 export const testServerConnection = async (baseUrl) => {
-  const rootUrl = baseUrl.replace(/\/api\/v1\/?$/, '');
+  const rootUrl = (baseUrl || getBackendRootUrl()).replace(/\/api\/v1\/?$/, '');
   const healthEndpoint = `${rootUrl}/api/v1/health`;
+  const timeoutMs = rootUrl.startsWith('https://') ? 20000 : 5000;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(healthEndpoint, {
       method: 'GET',
       headers: {
-        'bypass-tunnel-reminder': 'true',
-        'Bypass-Tunnel-Reminder': 'true',
+        ...buildTunnelHeaders(rootUrl),
         Accept: 'application/json',
       },
       signal: controller.signal,
@@ -230,7 +208,7 @@ export const probeBestServer = async () => {
       return { ok: true, url: candidate, data: test.data };
     }
   }
-  return { ok: false, error: 'No reachable server candidates.' };
+  return { ok: false, error: 'Unable to reach StudyMate AI server.' };
 };
 
 export const API_BASE_URL = getBackendBaseUrl();
@@ -311,13 +289,12 @@ export const refreshAccessToken = async () => {
     for (const candidateBase of candidates) {
       try {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 12000);
+        const timer = setTimeout(() => controller.abort(), candidateBase.startsWith('https://') ? 35000 : 12000);
         const res = await fetch(`${candidateBase}/auth/refresh`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'bypass-tunnel-reminder': 'true',
-            'Bypass-Tunnel-Reminder': 'true',
+            ...buildTunnelHeaders(candidateBase),
           },
           body: JSON.stringify({ refresh_token: refreshToken }),
           signal: controller.signal,
@@ -327,8 +304,11 @@ export const refreshAccessToken = async () => {
         if (res.status >= 502 && res.status <= 504) {
           continue;
         }
-        if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
           await storage.clearAuthTokens();
+          return null;
+        }
+        if (!res.ok) {
           return null;
         }
         const data = await res.json().catch(() => null);
@@ -367,13 +347,14 @@ const isEnvPrimaryUrl = (url) => {
 const getCandidateTimeout = (candidateBase, endpoint = '', customTimeout = 0, isUpload = false) => {
   if (customTimeout > 0) return customTimeout;
   const isConfirmed = activeBackendUrl === candidateBase;
+  const isHttps = candidateBase.startsWith('https://');
   const isLocal = /^http:\/\/(localhost|127\.0\.0\.1)(:|\/)/i.test(candidateBase);
   const isAiOrDocEndpoint =
     isUpload ||
     /\/(chat|summaries|quizzes|flashcards|documents)/i.test(endpoint);
 
-  if (isConfirmed || isEnvPrimaryUrl(candidateBase) || isLocal) {
-    return isAiOrDocEndpoint ? 65000 : 25000;
+  if (isConfirmed || isHttps || isEnvPrimaryUrl(candidateBase) || isLocal) {
+    return isAiOrDocEndpoint ? 90000 : 45000;
   }
   if (isPrivateLanUrl(candidateBase)) {
     return 5000;
@@ -395,13 +376,6 @@ async function request(endpoint, options = {}) {
   }
 
   const token = await storage.getToken();
-  const headers = {
-    'Content-Type': 'application/json',
-    'bypass-tunnel-reminder': 'true',
-    'Bypass-Tunnel-Reminder': 'true',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...fetchOptions.headers,
-  };
 
   const candidates = getServerCandidates();
   let lastError = null;
@@ -409,6 +383,12 @@ async function request(endpoint, options = {}) {
   for (let i = 0; i < candidates.length; i++) {
     const candidateBase = candidates[i];
     const timeoutDuration = getCandidateTimeout(candidateBase, endpoint, customTimeout);
+    const headers = {
+      'Content-Type': 'application/json',
+      ...buildTunnelHeaders(candidateBase),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...fetchOptions.headers,
+    };
 
     const controller = new AbortController();
     let abortedByCaller = false;
@@ -600,8 +580,7 @@ async function uploadFile(endpoint, file, fieldName = 'file', options = {}) {
             const response = await fetch(uploadUrl, {
               method: 'POST',
               headers: {
-                'bypass-tunnel-reminder': 'true',
-                'Bypass-Tunnel-Reminder': 'true',
+                ...buildTunnelHeaders(candidateBase),
                 ...(token ? { Authorization: `Bearer ${token}` } : {}),
               },
               body: formData,
@@ -644,8 +623,10 @@ async function uploadFile(endpoint, file, fieldName = 'file', options = {}) {
             xhr.open('POST', uploadUrl);
             xhr.timeout = getCandidateTimeout(candidateBase, endpoint, 0, true);
 
-            xhr.setRequestHeader('bypass-tunnel-reminder', 'true');
-            xhr.setRequestHeader('Bypass-Tunnel-Reminder', 'true');
+            if (candidateBase.includes('loca.lt')) {
+              xhr.setRequestHeader('bypass-tunnel-reminder', 'true');
+              xhr.setRequestHeader('Bypass-Tunnel-Reminder', 'true');
+            }
             xhr.setRequestHeader('Accept', 'application/json');
             if (token) {
               xhr.setRequestHeader('Authorization', `Bearer ${token}`);
@@ -779,12 +760,6 @@ export const api = {
   // Authentication
   auth: {
     async login(email, password) {
-      if (USE_MOCK_DATA) {
-        await new Promise((r) => setTimeout(r, 400));
-        await storage.saveToken('mock_jwt_token_khadim');
-        return { user: MOCK_USER, token: 'mock_jwt_token_khadim' };
-      }
-
       const data = await request('/auth/login', {
         method: 'POST',
         body: JSON.stringify({ email: email.trim(), password }),
@@ -801,13 +776,6 @@ export const api = {
     },
 
     async register(name, email, password) {
-      if (USE_MOCK_DATA) {
-        await new Promise((r) => setTimeout(r, 600));
-        const user = { ...MOCK_USER, name, email };
-        await storage.saveToken('mock_jwt_token_new_user');
-        return { user, token: 'mock_jwt_token_new_user' };
-      }
-
       await request('/auth/register', {
         method: 'POST',
         body: JSON.stringify({ full_name: name.trim(), email: email.trim(), password }),
@@ -819,12 +787,6 @@ export const api = {
       const payload = typeof googleData === 'string'
         ? { id_token: googleData }
         : googleData;
-
-      if (USE_MOCK_DATA) {
-        await new Promise((r) => setTimeout(r, 400));
-        await storage.saveToken('mock_jwt_token_google');
-        return { user: MOCK_USER, token: 'mock_jwt_token_google' };
-      }
 
       const res = await request('/auth/google', {
         method: 'POST',
@@ -843,14 +805,6 @@ export const api = {
     },
 
     async forgotPassword(email) {
-      if (USE_MOCK_DATA) {
-        await new Promise((r) => setTimeout(r, 600));
-        return {
-          message: 'If that email is registered, you will receive password reset instructions shortly.',
-          success: true,
-        };
-      }
-
       return await request('/auth/forgot-password', {
         method: 'POST',
         body: JSON.stringify({ email: email.trim().toLowerCase() }),
@@ -858,10 +812,6 @@ export const api = {
     },
 
     async verifyResetToken(email, token) {
-      if (USE_MOCK_DATA) {
-        return { message: 'Reset token is valid.', success: true };
-      }
-
       const encodedEmail = encodeURIComponent(email.trim().toLowerCase());
       const encodedToken = encodeURIComponent(token.trim());
       return await request(`/auth/verify-reset-token?email=${encodedEmail}&token=${encodedToken}`, {
@@ -870,14 +820,6 @@ export const api = {
     },
 
     async resetPassword(email, token, newPassword) {
-      if (USE_MOCK_DATA) {
-        await new Promise((r) => setTimeout(r, 600));
-        return {
-          message: 'Password has been reset successfully. You can now log in with your new password.',
-          success: true,
-        };
-      }
-
       return await request('/auth/reset-password', {
         method: 'POST',
         body: JSON.stringify({
@@ -889,19 +831,14 @@ export const api = {
     },
 
     async logout() {
-      if (!USE_MOCK_DATA) {
-        try {
-          await request('/auth/logout', { method: 'POST' });
-        } catch (_) { }
-      }
+      try {
+        await request('/auth/logout', { method: 'POST' });
+      } catch (_) { }
       await storage.clearAuthTokens();
       return true;
     },
 
     async getProfile() {
-      if (USE_MOCK_DATA) {
-        return MOCK_USER;
-      }
       const user = await request('/users/me');
       return {
         ...user,
@@ -914,16 +851,10 @@ export const api = {
   // Users
   users: {
     async getProfile() {
-      if (USE_MOCK_DATA) {
-        return MOCK_USER;
-      }
       return await request('/users/me');
     },
 
     async updateProfile(updates) {
-      if (USE_MOCK_DATA) {
-        return { ...MOCK_USER, ...updates };
-      }
       const payload = {};
       if (updates.name !== undefined || updates.full_name !== undefined) {
         payload.full_name = updates.full_name !== undefined ? updates.full_name : updates.name;
@@ -1029,9 +960,6 @@ export const api = {
     },
 
     async getAll(params = {}) {
-      if (USE_MOCK_DATA) {
-        return MOCK_DOCUMENTS;
-      }
       const queryParts = [];
       if (params.search?.trim()) queryParts.push(`search=${encodeURIComponent(params.search.trim())}`);
       if (params.status && params.status !== 'All') {
@@ -1045,18 +973,11 @@ export const api = {
     },
 
     async getById(id) {
-      if (USE_MOCK_DATA) {
-        const doc = MOCK_DOCUMENTS.find((d) => d.id === id);
-        return doc || MOCK_DOCUMENTS[0];
-      }
       const d = await request(`/documents/${id}`);
       return api.documents._mapRecord(d);
     },
 
     async rename(id, filename) {
-      if (USE_MOCK_DATA) {
-        return { id, title: filename };
-      }
       const d = await request(`/documents/${id}`, {
         method: 'PATCH',
         body: JSON.stringify({ filename }),
@@ -1065,9 +986,6 @@ export const api = {
     },
 
     async retry(id) {
-      if (USE_MOCK_DATA) {
-        return { id, status: 'Completed' };
-      }
       const d = await request(`/documents/${id}/retry`, {
         method: 'POST',
       });
@@ -1083,8 +1001,7 @@ export const api = {
           let res = await fetch(url, {
             method: 'GET',
             headers: {
-              'bypass-tunnel-reminder': 'true',
-              'Bypass-Tunnel-Reminder': 'true',
+              ...buildTunnelHeaders(candidateBase),
               ...(token ? { Authorization: `Bearer ${token}` } : {}),
             },
           });
@@ -1095,8 +1012,7 @@ export const api = {
               res = await fetch(url, {
                 method: 'GET',
                 headers: {
-                  'bypass-tunnel-reminder': 'true',
-                  'Bypass-Tunnel-Reminder': 'true',
+                  ...buildTunnelHeaders(candidateBase),
                   Authorization: `Bearer ${token}`,
                 },
               });
@@ -1124,22 +1040,17 @@ export const api = {
       return {
         url: `${base}/documents/${id}/file`,
         headers: {
-          'bypass-tunnel-reminder': 'true',
-          'Bypass-Tunnel-Reminder': 'true',
+          ...buildTunnelHeaders(base),
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
       };
     },
 
     async delete(id) {
-      if (USE_MOCK_DATA) {
-        return { success: true };
-      }
       return await request(`/documents/${id}`, { method: 'DELETE' });
     },
 
     async getChunks(id) {
-      if (USE_MOCK_DATA) return [];
       try {
         const chunks = await request(`/documents/${id}/chunks`);
         return (chunks || []).map((c) => ({
@@ -1154,24 +1065,6 @@ export const api = {
     },
 
     async upload(file, options = {}) {
-      if (USE_MOCK_DATA) {
-        await new Promise((r) => setTimeout(r, 800));
-        return {
-          id: `doc_${Date.now()}`,
-          title: file.name || 'Uploaded_Document.pdf',
-          subject: 'General Study',
-          pages: 12,
-          size: file.size ? `${(file.size / (1024 * 1024)).toFixed(1)} MB` : '2.4 MB',
-          uploadedAt: 'Just now',
-          status: 'Completed',
-          extractedChunksCount: 42,
-          summary: 'Successfully extracted concepts and generated semantic vector embeddings.',
-          keyConcepts: ['Key Terminology', 'Core Principles'],
-          revisionNotes: ['Review Section 1 before tests.'],
-          chunks: [],
-        };
-      }
-
       const d = await uploadFile('/documents/upload', file, 'file', options);
       return api.documents._mapRecord(d);
     },
@@ -1180,17 +1073,6 @@ export const api = {
   // AI Services
   ai: {
     async chat(message, documentId = null, conversationId = null) {
-      if (USE_MOCK_DATA) {
-        await new Promise((r) => setTimeout(r, 600));
-        return {
-          id: `msg_${Date.now()}`,
-          sender: 'ai',
-          text: `Here is a study breakdown for your inquiry on: "${message}"`,
-          timestamp: 'Just now',
-          sources: [],
-        };
-      }
-
       // 1. Get or create active conversation
       let targetConvId = conversationId;
       if (!targetConvId) {
@@ -1230,18 +1112,6 @@ export const api = {
     },
 
     async generateSummary(docId, depth = 'Medium', options = {}) {
-      if (USE_MOCK_DATA) {
-        await new Promise((r) => setTimeout(r, 600));
-        const doc = MOCK_DOCUMENTS.find((d) => d.id === docId) || MOCK_DOCUMENTS[0];
-        return {
-          summaryType: depth.toLowerCase(),
-          summary: `[${depth.toUpperCase()} SUMMARY]\n\n${doc.summary}`,
-          keyConcepts: doc.keyConcepts,
-          revisionNotes: doc.revisionNotes,
-          cached: false,
-        };
-      }
-
       const data = await request(`/documents/${docId}/summaries`, {
         method: 'POST',
         signal: options.signal,
@@ -1263,7 +1133,6 @@ export const api = {
     },
 
     async getSummaries(docId, options = {}) {
-      if (USE_MOCK_DATA) return [];
       const summaries = await request(`/documents/${docId}/summaries`, {
         signal: options.signal,
       });
@@ -1279,9 +1148,6 @@ export const api = {
     },
 
     async getQuiz(docId = null, topic = null, numQuestions = 5, difficulty = 'medium', options = {}) {
-      if (USE_MOCK_DATA) {
-        return MOCK_QUIZ;
-      }
       const data = await request('/quizzes/generate', {
         method: 'POST',
         signal: options.signal,
@@ -1314,9 +1180,6 @@ export const api = {
     },
 
     async getFlashcards(docId = null, topic = null, numCards = 5) {
-      if (USE_MOCK_DATA) {
-        return MOCK_FLASHCARDS;
-      }
       const cards = await request('/flashcards/generate', {
         method: 'POST',
         body: JSON.stringify({
@@ -1335,7 +1198,6 @@ export const api = {
     },
 
     async listFlashcards(docId = null) {
-      if (USE_MOCK_DATA) return MOCK_FLASHCARDS;
       const endpoint = docId ? `/flashcards?document_id=${docId}` : '/flashcards';
       const cards = await request(endpoint);
       return (cards || []).map((c) => ({
@@ -1348,7 +1210,6 @@ export const api = {
     },
 
     async reviewFlashcard(flashcardId, isKnown) {
-      if (USE_MOCK_DATA) return true;
       return await request(`/flashcards/${flashcardId}/review`, {
         method: 'POST',
         body: JSON.stringify({ is_known: isKnown }),
@@ -1359,7 +1220,6 @@ export const api = {
   // Quizzes Resource
   quizzes: {
     async getAll() {
-      if (USE_MOCK_DATA) return [];
       try {
         return await request('/quizzes');
       } catch (err) {
@@ -1383,28 +1243,21 @@ export const api = {
   // Tasks & Planner
   tasks: {
     async getAll() {
-      if (USE_MOCK_DATA) {
-        return MOCK_TASKS;
-      }
-      try {
-        const tasks = await request('/tasks');
-        return tasks.map((t) => ({
-          id: t.id,
-          title: t.title,
-          subject: t.subject,
-          description: t.description || '',
-          dueTime: t.due_date
-            ? new Date(t.due_date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-            : 'Today, 5:00 PM',
-          dueDate: t.due_date
-            ? new Date(t.due_date).toISOString().split('T')[0]
-            : new Date().toISOString().split('T')[0],
-          priority: t.priority,
-          completed: t.completed,
-        }));
-      } catch (err) {
-        return MOCK_TASKS;
-      }
+      const tasks = await request('/tasks');
+      return (tasks || []).map((t) => ({
+        id: t.id,
+        title: t.title,
+        subject: t.subject,
+        description: t.description || '',
+        dueTime: t.due_date
+          ? new Date(t.due_date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          : 'Today, 5:00 PM',
+        dueDate: t.due_date
+          ? new Date(t.due_date).toISOString().split('T')[0]
+          : new Date().toISOString().split('T')[0],
+        priority: t.priority,
+        completed: t.completed,
+      }));
     },
 
     async create(taskData) {
@@ -1415,35 +1268,23 @@ export const api = {
         priority: taskData.priority || 'Medium',
         due_date: taskData.dueDate ? new Date(taskData.dueDate).toISOString() : null,
       };
-      try {
-        const t = await request('/tasks', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
-        return {
-          id: t.id,
-          title: t.title,
-          subject: t.subject,
-          dueTime: t.due_date
-            ? new Date(t.due_date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-            : 'Today, 5:00 PM',
-          dueDate: t.due_date
-            ? new Date(t.due_date).toISOString().split('T')[0]
-            : new Date().toISOString().split('T')[0],
-          priority: t.priority,
-          completed: t.completed,
-        };
-      } catch (err) {
-        return {
-          id: `task_${Date.now()}`,
-          title: taskData.title,
-          subject: taskData.subject || 'General Study',
-          dueTime: taskData.dueTime || 'Today, 5:00 PM',
-          dueDate: 'Today',
-          priority: taskData.priority || 'Medium',
-          completed: false,
-        };
-      }
+      const t = await request('/tasks', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      return {
+        id: t.id,
+        title: t.title,
+        subject: t.subject,
+        dueTime: t.due_date
+          ? new Date(t.due_date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          : 'Today, 5:00 PM',
+        dueDate: t.due_date
+          ? new Date(t.due_date).toISOString().split('T')[0]
+          : new Date().toISOString().split('T')[0],
+        priority: t.priority,
+        completed: t.completed,
+      };
     },
 
     async update(id, updates) {
@@ -1455,128 +1296,84 @@ export const api = {
       if (updates.dueDate !== undefined)
         payload.due_date = updates.dueDate ? new Date(updates.dueDate).toISOString() : null;
 
-      try {
-        const t = await request(`/tasks/${id}`, {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        });
-        return {
-          id: t.id,
-          title: t.title,
-          subject: t.subject,
-          dueTime: t.due_date
-            ? new Date(t.due_date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-            : 'Today, 5:00 PM',
-          dueDate: t.due_date
-            ? new Date(t.due_date).toISOString().split('T')[0]
-            : new Date().toISOString().split('T')[0],
-          priority: t.priority,
-          completed: t.completed,
-        };
-      } catch (err) {
-        return {
-          id,
-          ...updates,
-        };
-      }
+      const t = await request(`/tasks/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      return {
+        id: t.id,
+        title: t.title,
+        subject: t.subject,
+        dueTime: t.due_date
+          ? new Date(t.due_date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          : 'Today, 5:00 PM',
+        dueDate: t.due_date
+          ? new Date(t.due_date).toISOString().split('T')[0]
+          : new Date().toISOString().split('T')[0],
+        priority: t.priority,
+        completed: t.completed,
+      };
     },
 
     async delete(id) {
-      try {
-        return await request(`/tasks/${id}`, {
-          method: 'DELETE',
-        });
-      } catch (err) {
-        return { success: true };
-      }
+      return await request(`/tasks/${id}`, {
+        method: 'DELETE',
+      });
     },
   },
 
   // Analytics
   analytics: {
     async getOverview() {
-      if (USE_MOCK_DATA) {
-        return MOCK_ANALYTICS;
-      }
-      try {
-        return await request('/analytics/overview');
-      } catch (err) {
-        return MOCK_ANALYTICS;
-      }
+      return await request('/analytics/overview');
     },
 
     async getDashboard() {
-      if (USE_MOCK_DATA) {
-        return null;
-      }
-      try {
-        return await request('/dashboard');
-      } catch (err) {
-        return null;
-      }
+      return await request('/dashboard');
     },
   },
 
   // Chat History
   chatHistory: {
     async getAll() {
-      if (USE_MOCK_DATA) {
-        return MOCK_CHAT_HISTORIES;
-      }
-      try {
-        const convs = await request('/chat/conversations');
-        return convs.map((c) => ({
-          id: c.id,
-          title: c.title,
-          lastMessage: c.last_message || 'Conversation started',
-          date: new Date(c.updated_at).toLocaleDateString(),
-          docSubject: 'Study Notes',
-        }));
-      } catch (err) {
-        return MOCK_CHAT_HISTORIES;
-      }
+      const convs = await request('/chat/conversations');
+      return (convs || []).map((c) => ({
+        id: c.id,
+        title: c.title,
+        lastMessage: c.last_message || 'Conversation started',
+        date: new Date(c.updated_at).toLocaleDateString(),
+        docSubject: 'Study Notes',
+      }));
     },
 
     async getById(id) {
-      if (USE_MOCK_DATA) {
-        return { messages: MOCK_CHAT_MESSAGES };
-      }
-      try {
-        const conv = await request(`/chat/conversations/${id}`);
-        return {
-          id: conv.id,
-          title: conv.title,
-          messages: (conv.messages || []).map((m) => ({
-            id: m.id,
-            sender: m.role === 'assistant' ? 'ai' : 'user',
-            text: m.content,
-            timestamp: new Date(m.created_at).toLocaleTimeString([], {
-              hour: '2-digit',
-              minute: '2-digit',
-            }),
-            sources: (m.citations || []).map((c) => ({
-              documentId: c.document_id,
-              docTitle: formatDocumentTitle(c.document_title),
-              page: c.page_number,
-              chunkId: c.chunk_index,
-              snippet: c.text_snippet || '',
-            })),
+      const conv = await request(`/chat/conversations/${id}`);
+      return {
+        id: conv.id,
+        title: conv.title,
+        messages: (conv.messages || []).map((m) => ({
+          id: m.id,
+          sender: m.role === 'assistant' ? 'ai' : 'user',
+          text: m.content,
+          timestamp: new Date(m.created_at).toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+          sources: (m.citations || []).map((c) => ({
+            documentId: c.document_id,
+            docTitle: formatDocumentTitle(c.document_title),
+            page: c.page_number,
+            chunkId: c.chunk_index,
+            snippet: c.text_snippet || '',
           })),
-        };
-      } catch (err) {
-        return { messages: MOCK_CHAT_MESSAGES };
-      }
+        })),
+      };
     },
 
     async delete(id) {
-      if (USE_MOCK_DATA) return true;
-      try {
-        return await request(`/chat/conversations/${id}`, {
-          method: 'DELETE',
-        });
-      } catch (err) {
-        return true;
-      }
+      return await request(`/chat/conversations/${id}`, {
+        method: 'DELETE',
+      });
     },
   },
 

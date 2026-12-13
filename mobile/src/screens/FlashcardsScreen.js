@@ -12,44 +12,68 @@ import { ROUTES } from '../constants/routes';
 import { useApp } from '../context/AppContext';
 import { api } from '../services/api';
 import { LoadingIndicator } from '../components/LoadingIndicator';
-import { MOCK_FLASHCARDS } from '../services/mockData';
+import { EmptyState } from '../components/EmptyState';
 
 export const FlashcardsScreen = ({ route, navigation }) => {
-  const { docId } = route?.params || {};
-  const { flashcards, setFlashcards, documents, markFlashcard, refreshDashboardStats } = useApp();
+  const { docId, docTitle } = route?.params || {};
+  const { flashcards, setFlashcards, documents, markFlashcard } = useApp();
 
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
-  const loadFlashcards = useCallback(async () => {
-    if (docId || flashcards.length === 0) {
-      setLoading(true);
-      try {
-        const targetDoc = documents.find((d) => d.id === docId) || documents[0];
-        const cards = await api.ai.getFlashcards(
-          targetDoc?.id,
-          targetDoc?.title || 'General Concepts'
-        );
-        if (cards && cards.length > 0) {
-          setFlashcards(cards);
-        }
-      } catch (err) {
-        console.warn('[Flashcards] Fetch error:', err.message);
-        setFlashcards(MOCK_FLASHCARDS);
-      } finally {
-        setLoading(false);
-      }
+  const loadFlashcards = useCallback(async (forceGenerate = false) => {
+    setErrorMsg('');
+    if (!forceGenerate && !docId && flashcards.length > 0) {
+      return;
     }
-  }, [docId, documents, flashcards.length, setFlashcards]);
+
+    setLoading(true);
+    try {
+      const targetDoc = documents.find((d) => d.id === docId) || documents[0] || null;
+      if (forceGenerate || docId) {
+        const cards = await api.ai.getFlashcards(
+          targetDoc?.id || null,
+          docTitle || targetDoc?.title || 'Key Study Concepts'
+        );
+        setFlashcards(Array.isArray(cards) ? cards : []);
+        setCurrentIndex(0);
+        setIsFlipped(false);
+        return;
+      }
+
+      const existing = await api.ai.listFlashcards();
+      if (Array.isArray(existing) && existing.length > 0) {
+        setFlashcards(existing);
+        setCurrentIndex(0);
+        setIsFlipped(false);
+        return;
+      }
+
+      if (targetDoc?.id) {
+        const generated = await api.ai.getFlashcards(targetDoc.id, targetDoc.title);
+        setFlashcards(Array.isArray(generated) ? generated : []);
+        setCurrentIndex(0);
+        setIsFlipped(false);
+      } else {
+        setFlashcards([]);
+      }
+    } catch (err) {
+      console.warn('[Flashcards] Fetch error:', err.message);
+      setErrorMsg(err.message || 'Unable to load flashcards right now.');
+    } finally {
+      setLoading(false);
+    }
+  }, [docId, docTitle, documents, flashcards.length, setFlashcards]);
 
   useEffect(() => {
-    loadFlashcards();
+    loadFlashcards(false);
   }, [loadFlashcards]);
 
-  const cards = flashcards.length > 0 ? flashcards : MOCK_FLASHCARDS;
+  const cards = Array.isArray(flashcards) ? flashcards : [];
   const totalCards = cards.length;
-  const currentCard = cards[currentIndex] || cards[0];
+  const currentCard = totalCards > 0 ? cards[Math.min(currentIndex, totalCards - 1)] : null;
 
   const handleNext = () => {
     if (currentIndex < totalCards - 1) {
@@ -118,10 +142,35 @@ export const FlashcardsScreen = ({ route, navigation }) => {
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Flashcards</Text>
         <Text style={styles.counterText}>
-          {currentIndex + 1} / {totalCards}
+          {totalCards > 0 ? `${Math.min(currentIndex + 1, totalCards)} / ${totalCards}` : '0 / 0'}
         </Text>
       </View>
 
+      {errorMsg && totalCards === 0 ? (
+        <View style={[styles.container, { justifyContent: 'center' }]}>
+          <EmptyState
+            icon="alert-circle-outline"
+            title="Could Not Load Flashcards"
+            subtitle={errorMsg}
+            buttonTitle="Retry"
+            onButtonPress={() => loadFlashcards(true)}
+          />
+        </View>
+      ) : totalCards === 0 ? (
+        <View style={[styles.container, { justifyContent: 'center' }]}>
+          <EmptyState
+            icon="layers-outline"
+            title="No Flashcards Yet"
+            subtitle={
+              documents.length > 0
+                ? 'Generate AI active-recall flashcards from your study materials.'
+                : 'Upload a study PDF first or generate practice flashcards.'
+            }
+            buttonTitle="Generate Flashcards"
+            onButtonPress={() => loadFlashcards(true)}
+          />
+        </View>
+      ) : (
       <View style={styles.container}>
         {/* Flashcard Card */}
         <TouchableOpacity
@@ -141,11 +190,7 @@ export const FlashcardsScreen = ({ route, navigation }) => {
           {/* Flashcard Question / Answer */}
           <View style={styles.cardContentBox}>
             <Text style={styles.cardQuestionText}>
-              {isFlipped
-                ? currentCard?.answer ||
-                  'The biochemical process in plants that converts carbon dioxide and water into glucose and oxygen using sunlight.'
-                : currentCard?.question ||
-                  'What is the definition of photosynthesis?'}
+              {isFlipped ? currentCard?.answer : currentCard?.question}
             </Text>
           </View>
 
@@ -213,6 +258,7 @@ export const FlashcardsScreen = ({ route, navigation }) => {
           </TouchableOpacity>
         </View>
       </View>
+      )}
     </SafeAreaView>
   );
 };

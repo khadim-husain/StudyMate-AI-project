@@ -53,14 +53,15 @@
         "expo-image-picker",
         {
           "photosPermission": "Allow StudyMate AI to access your photos for setting your profile picture.",
-          "cameraPermission": "Allow StudyMate AI to use the camera to take a profile picture."
+          "cameraPermission": "Allow StudyMate AI to use the camera to take a profile picture.",
+          "microphonePermission": false
         }
       ],
       [
         "expo-build-properties",
         {
           "android": {
-            "usesCleartextTraffic": true
+            "usesCleartextTraffic": false
           }
         }
       ],

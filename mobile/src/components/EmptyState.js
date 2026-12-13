@@ -2,6 +2,7 @@ import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SIZES } from '../constants/theme';
+import { useTheme } from '../context/AppContext';
 import { PrimaryButton } from './PrimaryButton';
 
 export const EmptyState = ({
@@ -9,20 +10,36 @@ export const EmptyState = ({
   title = 'No items found',
   subtitle = 'Get started by creating or uploading your first study material.',
   buttonTitle,
+  actionLabel,
+  actionTitle,
   onButtonPress,
+  onAction,
   style,
 }) => {
+  const { colors, isDark } = useTheme();
+  const resolvedButtonTitle = buttonTitle || actionLabel || actionTitle;
+  const resolvedPress = onButtonPress || onAction;
+
   return (
     <View style={[styles.container, style]}>
-      <View style={styles.iconCircle}>
-        <Ionicons name={icon} size={44} color={COLORS.primary} />
+      <View
+        style={[
+          styles.iconCircle,
+          { backgroundColor: isDark ? '#1E1B4B' : COLORS.surfaceMuted },
+        ]}
+      >
+        <Ionicons
+          name={icon}
+          size={44}
+          color={isDark ? '#A5B4FC' : COLORS.primary}
+        />
       </View>
-      <Text style={styles.title}>{title}</Text>
-      <Text style={styles.subtitle}>{subtitle}</Text>
-      {buttonTitle && onButtonPress && (
+      <Text style={[styles.title, { color: colors.textPrimary }]}>{title}</Text>
+      <Text style={[styles.subtitle, { color: colors.textSecondary }]}>{subtitle}</Text>
+      {resolvedButtonTitle && resolvedPress && (
         <PrimaryButton
-          title={buttonTitle}
-          onPress={onButtonPress}
+          title={resolvedButtonTitle}
+          onPress={resolvedPress}
           style={styles.button}
         />
       )}

@@ -7,8 +7,14 @@ import { AppProvider, useApp } from './src/context/AppContext';
 import { RootNavigator } from './src/navigation/RootNavigator';
 import { ROUTES } from './src/constants/routes';
 
+const isDevMode = typeof __DEV__ !== 'undefined' && __DEV__;
 const linking = {
-  prefixes: ['studymate://', 'https://studymate.app', 'http://localhost:8081'],
+  prefixes: [
+    'studymate://',
+    'https://studymate.app',
+    'https://studymate-backend-3iu6.onrender.com',
+    ...(isDevMode ? ['http://localhost:8081', 'http://localhost:8082'] : []),
+  ],
   config: {
     screens: {
       [ROUTES.RESET_PASSWORD]: 'reset-password',

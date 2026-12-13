@@ -1,5 +1,5 @@
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useCallback, useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useState, useMemo } from 'react';
 import {
   View,
   Text,
@@ -22,8 +22,6 @@ import { useGoogleAuth } from '../utils/useGoogleAuth';
 import {
   getActiveServerUrl,
   testServerConnection,
-  getServerCandidates,
-  setCustomServerUrl,
   probeBestServer,
 } from '../services/api';
 
@@ -52,7 +50,7 @@ export const LoginScreen = ({ navigation }) => {
     errorLabel: 'Google Sign-In',
   });
 
-  React.useEffect(() => {
+  useEffect(() => {
     let isMounted = true;
     testServerConnection(getActiveServerUrl()).then((res) => {
       if (isMounted) {
@@ -70,75 +68,32 @@ export const LoginScreen = ({ navigation }) => {
     if (res.ok) {
       setServerStatus('online');
       Alert.alert(
-        'Server Connected! 🟢',
-        `Successfully connected to StudyMate AI API:\n${current}\n\nDatabase: ${res.data?.database || 'connected'}\nGemini Model: ${res.data?.gemini_model || 'active'}`
+        'Server Connected',
+        `Connected to StudyMate AI Cloud API:\n${current}\n\nDatabase: ${res.data?.database || 'connected'}\nGemini Model: ${res.data?.gemini_model || 'active'}`
       );
       return;
     }
 
-    // Auto-probe all candidates
     const probe = await probeBestServer();
     if (probe.ok) {
       setServerStatus('online');
       setActiveUrl(probe.url);
       Alert.alert(
-        'Connected to Server! 🟢',
-        `Found healthy backend at:\n${probe.url}\n\nDatabase: ${probe.data?.database || 'connected'}`
+        'Server Connected',
+        `Connected to StudyMate AI API:\n${probe.url}\n\nDatabase: ${probe.data?.database || 'connected'}`
       );
-    } else {
-      setServerStatus('offline');
-      Alert.alert(
-        'Server Connection Options ⚙️',
-        `Could not reach ${current}.\n\nChoose your network environment:`,
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Cloudflare Tunnel (Best 🟢)',
-            onPress: async () => {
-              await setCustomServerUrl('https://ceiling-ministry-investing-kitty.trycloudflare.com/api/v1');
-              setActiveUrl(getActiveServerUrl());
-              const test = await testServerConnection(getActiveServerUrl());
-              setServerStatus(test.ok ? 'online' : 'offline');
-              if (test.ok) Alert.alert('Connected! 🟢', 'Connected via secure Cloudflare Tunnel.');
-              else Alert.alert('Tunnel Error', 'Could not reach Cloudflare Tunnel. Verify start-tunnel.bat is running.');
-            },
-          },
-          {
-            text: 'Wi-Fi LAN (172.19.119.123)',
-            onPress: async () => {
-              await setCustomServerUrl('http://172.19.119.123:8000/api/v1');
-              setActiveUrl(getActiveServerUrl());
-              const test = await testServerConnection(getActiveServerUrl());
-              setServerStatus(test.ok ? 'online' : 'offline');
-              if (test.ok) Alert.alert('Connected! 🟢', 'Connected to Wi-Fi server (172.19.119.123).');
-              else Alert.alert('Connection Failed', 'Ensure phone is on the same Wi-Fi and firewall port 8000 is open.');
-            },
-          },
-          {
-            text: 'Wi-Fi LAN (10.10.5.167)',
-            onPress: async () => {
-              await setCustomServerUrl('http://10.10.5.167:8000/api/v1');
-              setActiveUrl(getActiveServerUrl());
-              const test = await testServerConnection(getActiveServerUrl());
-              setServerStatus(test.ok ? 'online' : 'offline');
-              if (test.ok) Alert.alert('Connected! 🟢', 'Connected to Wi-Fi server.');
-              else Alert.alert('Connection Failed', 'Ensure phone is on the same Wi-Fi as your PC and backend is running.');
-            },
-          },
-          {
-            text: 'Cloud Tunnel',
-            onPress: async () => {
-              await setCustomServerUrl('https://studymate-ai-dev.loca.lt/api/v1');
-              setActiveUrl(getActiveServerUrl());
-              const test = await testServerConnection(getActiveServerUrl());
-              setServerStatus(test.ok ? 'online' : 'offline');
-              if (test.ok) Alert.alert('Connected! 🟢', 'Connected via tunnel.');
-              else Alert.alert('Tunnel Offline', 'Please run start-tunnel.bat on your PC.');
-            },
-          },
-        ]
-      );
+      return;
     }
+
+    setServerStatus('offline');
+    Alert.alert(
+      'Server Unreachable',
+      `Could not reach ${current}.\n\nRender free instances can take 15-30 seconds to wake up after inactivity. Check your internet connection and tap Retry.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Retry', onPress: handleTestServer },
+      ]
+    );
   };
 
   const validate = () => {
@@ -173,13 +128,6 @@ export const LoginScreen = ({ navigation }) => {
 
   const handleForgotPassword = () => {
     navigation.navigate(ROUTES.FORGOT_PASSWORD);
-  };
-
-  const fillDemoAccount = () => {
-    setEmail('ahmed@gmail.com');
-    setPassword('Password123!');
-    setErrors({});
-    setGeneralError('');
   };
 
   return (

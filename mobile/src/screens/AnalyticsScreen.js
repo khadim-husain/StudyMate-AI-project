@@ -12,23 +12,25 @@ import { COLORS, SIZES, SHADOWS } from '../constants/theme';
 import { ROUTES } from '../constants/routes';
 import { useApp } from '../context/AppContext';
 import { api } from '../services/api';
-import { MOCK_ANALYTICS } from '../services/mockData';
 
 const TABS = ['Overview', 'Subjects', 'Activity'];
 
 export const AnalyticsScreen = ({ navigation }) => {
-  const { user, tasks, documents, dashboardStats, getLearningProgress } = useApp();
+  const { tasks, documents, dashboardStats, getLearningProgress } = useApp();
   const [activeTab, setActiveTab] = useState('Overview');
   const [data, setData] = useState(null);
+  const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
     let isMounted = true;
     const fetchAnalytics = async () => {
       try {
+        setErrorMsg('');
         const overview = await api.analytics.getOverview();
         if (isMounted) setData(overview);
       } catch (err) {
         console.warn('[Analytics] Failed to fetch overview:', err.message);
+        if (isMounted) setErrorMsg(err.message || 'Unable to load analytics.');
       }
     };
     fetchAnalytics();
@@ -43,7 +45,10 @@ export const AnalyticsScreen = ({ navigation }) => {
       ? Math.round((dashboardStats.completedTasks / dashboardStats.totalTasks) * 100)
       : 0);
 
-  const streakDays = dashboardStats?.studyStreakDays || data?.dashboard_metrics?.study_streak_days || 1;
+  const streakDays =
+    dashboardStats?.studyStreakDays ||
+    data?.dashboard_stats?.study_streak_days ||
+    1;
   const studyHours = getLearningProgress
     ? getLearningProgress().completedHours
     : (tasks.filter((t) => t.completed).length * 1.5 + (documents?.length || 0) * 0.5).toFixed(1);
@@ -101,6 +106,11 @@ export const AnalyticsScreen = ({ navigation }) => {
       </View>
 
       <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
+        {errorMsg ? (
+          <View style={{ backgroundColor: '#FEE2E2', padding: 10, borderRadius: 10, marginBottom: 12 }}>
+            <Text style={{ color: '#DC2626', fontSize: 12, fontWeight: '600' }}>{errorMsg}</Text>
+          </View>
+        ) : null}
         {/* Tabs: Overview, Subjects, Activity */}
         <View style={styles.tabsRow}>
           {TABS.map((tab) => (

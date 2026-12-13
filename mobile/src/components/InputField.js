@@ -18,6 +18,7 @@ export const InputField = ({
   onChangeText,
   placeholder,
   icon,
+  leftIcon,
   isPassword = false,
   error,
   keyboardType = 'default',
@@ -45,6 +46,8 @@ export const InputField = ({
 
   const styles = useMemo(() => getStyles(themeColors, isDark), [themeColors, isDark]);
 
+  const resolvedIcon = icon || leftIcon;
+
   const handleWrapperPress = () => {
     if (editable && inputRef.current) {
       inputRef.current.focus();
@@ -63,9 +66,9 @@ export const InputField = ({
           multiline && styles.inputMultiline,
         ]}
       >
-        {icon ? (
+        {resolvedIcon ? (
           <Ionicons
-            name={icon}
+            name={resolvedIcon}
             size={20}
             color={isFocused ? COLORS.primary : themeColors.textMuted}
             style={styles.leftIcon}

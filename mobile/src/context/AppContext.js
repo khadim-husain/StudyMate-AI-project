@@ -50,6 +50,16 @@ const mapDashboardStats = (stats) => ({
   dailyStudyHours: stats?.daily_study_hours ?? 0,
 });
 
+const USER_CACHE_KEY = '@studymate_cached_user';
+
+const cacheUserProfile = (profile) => {
+  if (profile) {
+    AsyncStorage.setItem(USER_CACHE_KEY, JSON.stringify(profile)).catch(() => {});
+  } else {
+    AsyncStorage.removeItem(USER_CACHE_KEY).catch(() => {});
+  }
+};
+
 export const AppProvider = ({ children }) => {
   // Auth state
   const [user, setUser] = useState(null);
@@ -179,13 +189,28 @@ export const AppProvider = ({ children }) => {
           try {
             const profile = await api.auth.getProfile();
             setUser(profile);
+            cacheUserProfile(profile);
             setIsAuthenticated(true);
             await Promise.allSettled([refreshUserData(), fetchUserPreferences()]);
           } catch (profileErr) {
-            console.warn('Stored token invalid or expired:', profileErr.message);
-            await storage.clearAuthTokens();
-            setIsAuthenticated(false);
-            setUser(null);
+            const isAuthRejection =
+              profileErr?.status === 401 || profileErr?.status === 403;
+            if (isAuthRejection) {
+              console.warn('Stored token invalid or expired:', profileErr.message);
+              await storage.clearAuthTokens();
+              cacheUserProfile(null);
+              setIsAuthenticated(false);
+              setUser(null);
+            } else {
+              console.warn('Transient error verifying session:', profileErr.message);
+              const cachedRaw = await AsyncStorage.getItem(USER_CACHE_KEY).catch(() => null);
+              if (cachedRaw) {
+                try {
+                  setUser(JSON.parse(cachedRaw));
+                } catch (_) {}
+              }
+              setIsAuthenticated(true);
+            }
           }
         } else {
           setIsAuthenticated(false);
@@ -207,6 +232,7 @@ export const AppProvider = ({ children }) => {
     try {
       const res = await api.auth.login(email, password);
       setUser(res.user);
+      cacheUserProfile(res.user);
       setIsAuthenticated(true);
       await Promise.allSettled([refreshUserData(), fetchUserPreferences()]);
       return { success: true };
@@ -241,6 +267,7 @@ export const AppProvider = ({ children }) => {
       }
 
       setUser(currentUser);
+      cacheUserProfile(currentUser);
       setIsAuthenticated(true);
       await Promise.allSettled([refreshUserData(), fetchUserPreferences()]);
       return { success: true, avatarError };
@@ -256,6 +283,7 @@ export const AppProvider = ({ children }) => {
     try {
       const res = await api.auth.googleLogin(googleUser);
       setUser(res.user);
+      cacheUserProfile(res.user);
       setIsAuthenticated(true);
       await Promise.allSettled([refreshUserData(), fetchUserPreferences()]);
       return { success: true };
@@ -271,6 +299,7 @@ export const AppProvider = ({ children }) => {
       await api.auth.logout();
     } catch (_) {}
     await storage.clearAuthTokens();
+    cacheUserProfile(null);
     setUser(null);
     setDocuments([]);
     setTasks([]);
@@ -486,12 +515,16 @@ export const AppProvider = ({ children }) => {
   };
 
   const deleteTask = async (taskId) => {
+    const previousTasks = tasks;
     setTasks((prev) => prev.filter((t) => t.id !== taskId));
     try {
       await api.tasks.delete(taskId);
+      refreshDashboardStats();
+      return { success: true };
     } catch (err) {
       console.warn('Failed to delete task on backend:', err);
-      await refreshTasks();
+      setTasks(previousTasks);
+      return { success: false, error: err.message };
     }
   };
 
